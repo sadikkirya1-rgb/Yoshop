@@ -6,6 +6,23 @@ function normalizeInvoiceNumber(invoiceNumber) {
 
 export const INVOICE_ROWS_PER_PAGE = 30;
 
+export function normalizeInvoiceHiddenStaffIds(staffIds = []) {
+  const source = Array.isArray(staffIds) ? staffIds : [];
+  return [...new Set(source
+    .map(staffId => String(staffId || '').trim().toLowerCase())
+    .filter(Boolean))];
+}
+
+export function isInvoiceVisibleToStaff(transaction = {}, staffId = '', hasFullAccess = false) {
+  if (hasFullAccess) return true;
+
+  const hiddenStaffIds = normalizeInvoiceHiddenStaffIds(transaction?.hiddenFromStaffIds);
+  if (hiddenStaffIds.length === 0) return true;
+
+  const normalizedStaffId = String(staffId || '').trim().toLowerCase();
+  return Boolean(normalizedStaffId) && !hiddenStaffIds.includes(normalizedStaffId);
+}
+
 export function paginateInvoiceItems(items = [], rowsPerPage = INVOICE_ROWS_PER_PAGE) {
   const source = Array.isArray(items) ? items : [];
   const pageSize = Math.max(1, Number(rowsPerPage) || INVOICE_ROWS_PER_PAGE);

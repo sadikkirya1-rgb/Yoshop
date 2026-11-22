@@ -1,7 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { buildInvoiceListItems, mergeTransactionsPreservingDuplicates, deduplicateTransactions, getTransactionDuplicateKey, summarizeDebtInvoices, filterInvoiceRowsByStatus, filterInvoiceRowsBySalesBy, filterInvoiceRowsBySearch, calculateTotalExpenses, calculateTotalWastageLoss, calculatePurchaseAmount, summarizePurchaseImpact, calculateDashboardRevenueMetrics, calculateInvoicePaymentSummary, calculateDashboardPaymentMethodTotals, calculateInternalFundsAvailability, reverseLastInvoiceAdjustment, INVOICE_ROWS_PER_PAGE, paginateInvoiceItems, calculateInvoiceItemQuantityDeltas, retainTransactionsOutsideDateRange, getTransactionsForCustomer, calculateCustomerTotalPaid, reconcileCustomerTransactionReferences } from '../invoice-utils.mjs';
+import { buildInvoiceListItems, mergeTransactionsPreservingDuplicates, deduplicateTransactions, getTransactionDuplicateKey, summarizeDebtInvoices, filterInvoiceRowsByStatus, filterInvoiceRowsBySalesBy, filterInvoiceRowsBySearch, calculateTotalExpenses, calculateTotalWastageLoss, calculatePurchaseAmount, summarizePurchaseImpact, calculateDashboardRevenueMetrics, calculateInvoicePaymentSummary, calculateDashboardPaymentMethodTotals, calculateInternalFundsAvailability, reverseLastInvoiceAdjustment, INVOICE_ROWS_PER_PAGE, paginateInvoiceItems, calculateInvoiceItemQuantityDeltas, retainTransactionsOutsideDateRange, getTransactionsForCustomer, calculateCustomerTotalPaid, reconcileCustomerTransactionReferences, isInvoiceVisibleToStaff } from '../invoice-utils.mjs';
+
+test('invoice visibility restrictions match staff identifiers and preserve admin access', () => {
+  const invoice = { hiddenFromStaffIds: ['staff-1'] };
+
+  assert.equal(isInvoiceVisibleToStaff(invoice, 'STAFF-1'), false);
+  assert.equal(isInvoiceVisibleToStaff(invoice, 'staff-2'), true);
+  assert.equal(isInvoiceVisibleToStaff(invoice, '', true), true);
+  assert.equal(isInvoiceVisibleToStaff(invoice, ''), false);
+  assert.equal(isInvoiceVisibleToStaff({}), true);
+});
 
 test('customer transaction totals use stable ids and ignore ambiguous legacy names', () => {
   const customers = [{ id: 'cust-1', name: 'Alex' }, { id: 'cust-2', name: 'Alex' }];

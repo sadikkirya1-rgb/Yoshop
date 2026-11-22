@@ -24,7 +24,7 @@ import { getAuthErrorMessage, isDeletedAccountStatus } from './auth-utils.mjs';
 import { APP_STORAGE_KEYS_TO_CLEAR, getAppResetState, persistResetGuard, readResetGuard, clearResetGuard } from './reset-utils.mjs';
 import { groupCustomersByCompany, normalizeCompanyName } from './customer-company-utils.mjs';
 import { BUILT_IN_CUSTOMER_QUICK_MESSAGES, resolveCustomerQuickMessage } from './customer-message-utils.mjs';
-import { buildInvoiceListItems, mergeTransactionsPreservingDuplicates, deduplicateTransactions, getTransactionDuplicateKey, summarizeDebtInvoices, filterInvoiceRowsByStatus, filterInvoiceRowsBySalesBy, filterInvoiceRowsBySearch, calculateTotalExpenses, calculateTotalWastageLoss, calculatePurchaseAmount, summarizePurchaseImpact, calculateDashboardRevenueMetrics, calculateInvoicePaymentSummary, calculateDashboardPaymentMethodTotals, calculateInternalFundsAvailability, reverseLastInvoiceAdjustment, INVOICE_ROWS_PER_PAGE, paginateInvoiceItems, calculateInvoiceItemQuantityDeltas, retainTransactionsOutsideDateRange, getTransactionsForCustomer, calculateCustomerTotalPaid, reconcileCustomerTransactionReferences as reconcileCustomerTransactionRecords } from './invoice-utils.mjs';
+import { buildInvoiceListItems, mergeTransactionsPreservingDuplicates, deduplicateTransactions, getTransactionDuplicateKey, summarizeDebtInvoices, filterInvoiceRowsByStatus, filterInvoiceRowsBySalesBy, filterInvoiceRowsBySearch, calculateTotalExpenses, calculateTotalWastageLoss, calculatePurchaseAmount, summarizePurchaseImpact, calculateDashboardRevenueMetrics, calculateInvoicePaymentSummary, calculateDashboardPaymentMethodTotals, calculateInternalFundsAvailability, reverseLastInvoiceAdjustment, INVOICE_ROWS_PER_PAGE, paginateInvoiceItems, calculateInvoiceItemQuantityDeltas, retainTransactionsOutsideDateRange, getTransactionsForCustomer, calculateCustomerTotalPaid, reconcileCustomerTransactionReferences as reconcileCustomerTransactionRecords, isInvoiceVisibleToStaff, normalizeInvoiceHiddenStaffIds } from './invoice-utils.mjs';
 import { allocatePharmacyBatches, getPharmacyAvailableStock, getPharmacyPrescriptionErrors, receivePharmacyBatch, removePharmacyBatches, restorePharmacyBatchAllocations, sumPharmacyBatchStock } from './pharmacy-utils.mjs';
 
 // Your web app's Firebase configuration
@@ -826,6 +826,38 @@ function getCurrentDeviceId() {
 
 function getCurrentStaffId() {
   return currentLoggedInStaffName || currentUser?.displayName || currentUser?.email || 'system';
+}
+
+function getInvoiceStaffRestrictionId(member = {}) {
+  const identifier = member.id || member.recordId || member.uid || member.userId || member.email || member.name;
+  if (!identifier) return '';
+  const prefix = member.id ? 'id'
+    : member.recordId ? 'record'
+      : member.uid ? 'uid'
+        : member.userId ? 'user'
+          : member.email ? 'email' : 'name';
+  return `${prefix}:${String(identifier).trim().toLowerCase()}`;
+}
+
+function getCurrentInvoiceVisibilityStaffId() {
+  const currentName = String(currentLoggedInStaffName || '').trim().toLowerCase();
+  const member = (Array.isArray(staff) ? staff : []).find(entry =>
+    String(entry?.name || '').trim().toLowerCase() === currentName
+  );
+  return getInvoiceStaffRestrictionId(member || (currentName ? { name: currentLoggedInStaffName } : {}));
+}
+
+function canAccessInvoice(transaction = {}) {
+  return isInvoiceVisibleToStaff(
+    transaction,
+    getCurrentInvoiceVisibilityStaffId(),
+    isFullAccessRole()
+  );
+}
+
+function getVisibleTransactions() {
+  const source = Array.isArray(transactions) ? transactions : [];
+  return isFullAccessRole() ? source : source.filter(canAccessInvoice);
 }
 
 function getSyncMetadataContext() {
@@ -3156,6 +3188,7 @@ function getTransactionStaffName(transaction = {}) {
 
 function canModifyTransaction(transaction = {}, actionPermission = '') {
   if (!transaction) return true;
+  if (!canAccessInvoice(transaction)) return false;
   const currentStaff = String(getCurrentServerName() || '').trim().toLowerCase();
   const transactionStaff = String(getTransactionStaffName(transaction) || '').trim().toLowerCase();
   const windowMinutes = Math.max(0, Number(settings?.transactionEditWindowMinutes ?? 30));
@@ -3314,6 +3347,10 @@ function updateInvoiceDateTimeByKey(recordKey, dateTimeValue) {
     String(entry.id || entry.recordId || entry.invoiceNumber || entry.date || '') === key
   ));
   if (!transaction) return false;
+  if (!canAccessInvoice(transaction)) {
+    showAppAlert('You do not have access to this invoice.', 'Access Denied');
+    return false;
+  }
   if (!canModifyTransaction(transaction, 'invoices.edit')) {
     showAppAlert(getTransactionActionLockTitle(transaction, 'invoices.edit'), 'Transaction Locked');
     return false;
@@ -9653,6 +9690,11 @@ async function deleteItem(i) {
 // ===== Receipt =====
 window.openA4InvoicePreview = function openA4InvoicePreview(transactionData = null) {
   try {
+    if (transactionData && typeof transactionData === 'object' && !canAccessInvoice(transactionData)) {
+      return (typeof showAppAlert === 'function')
+        ? showAppAlert('You do not have access to this invoice.', 'Access Denied')
+        : null;
+    }
     const previewWindow = window.open('', '_blank', 'width=1100,height=1400,scrollbars=yes,resizable=yes');
     if (!previewWindow) {
       return (typeof showAppAlert === 'function') ? showAppAlert('Please allow pop-ups to preview the A4 invoice.') : alert('Please allow pop-ups to preview the A4 invoice.');
@@ -10085,6 +10127,10 @@ function previewOrder(transactionData = null) {
   let currentTransaction;
   console.log('previewOrder called with:', transactionData);
   if (transactionData && typeof transactionData === 'object') {
+    if (!canAccessInvoice(transactionData)) {
+      showAppAlert('You do not have access to this invoice.', 'Access Denied');
+      return;
+    }
     repairConflictingCustomerName(transactionData);
   }
   const previewCustomerNameFields = [
@@ -10118,6 +10164,10 @@ function previewOrder(transactionData = null) {
   }
 
   if (transactionData) {
+    if (!canAccessInvoice(transactionData)) {
+      showAppAlert('You do not have access to this invoice.', 'Access Denied');
+      return;
+    }
     currentTransaction = transactionData;
     // Store the historical transaction data on the modal itself for the print/share functions to use
     receiptModal._transactionData = transactionData;
@@ -11356,6 +11406,9 @@ async function confirmDraftTransaction(index) {
 function editTransaction(index, permission = 'sales.edit') {
   const source = Array.isArray(transactions) ? transactions[index] : null;
   if (!source) return;
+  if (!canAccessInvoice(source)) {
+    return showAppAlert('You do not have access to this invoice.', 'Access Denied');
+  }
   if (!requireActionPermission(permission, 'editing this transaction')) return;
   if (!canModifyTransaction(source, permission)) {
     return showAppAlert(getTransactionActionLockTitle(source, permission), 'Transaction Locked');
@@ -11609,7 +11662,7 @@ function populateSalesHistoryFilters() {
 
   const currentValue = String(staffFilter.value || 'all');
   const staffNames = Array.from(new Set(
-    (Array.isArray(transactions) ? transactions : [])
+    getVisibleTransactions()
       .map(tx => getTransactionStaffName(tx))
       .filter(Boolean)
   )).sort((a, b) => a.localeCompare(b));
@@ -11649,12 +11702,17 @@ function renderTransactions() {
   const statusValue = String(document.getElementById('transactionStatusFilter')?.value || 'all').toLowerCase();
   const staffValue = String(document.getElementById('transactionStaffFilter')?.value || 'all');
 
-  const normalizedTransactions = deduplicateTransactions(Array.isArray(transactions) ? transactions : []);
-  const transactionIndexes = new Map(normalizedTransactions.map((transaction, index) => [transaction, index]));
-  if (Array.isArray(transactions) && normalizedTransactions.length !== transactions.length) {
-    transactions = normalizedTransactions;
+  const allTransactions = deduplicateTransactions(Array.isArray(transactions) ? transactions : []);
+  if (Array.isArray(transactions) && allTransactions.length !== transactions.length) {
+    transactions = allTransactions;
     saveState('transactions', transactions, { enqueueSync: false }).catch(() => {});
   }
+  const normalizedTransactions = isFullAccessRole() ? allTransactions : allTransactions.filter(canAccessInvoice);
+  const allTransactionIndexes = new Map(allTransactions.map((transaction, index) => [transaction, index]));
+  const transactionIndexes = new Map(normalizedTransactions.map(transaction => [
+    transaction,
+    allTransactionIndexes.get(transaction)
+  ]));
 
   let filteredTransactions = normalizedTransactions.filter(t => {
     const tDate = String(t.date || '').split('T')[0];
@@ -11754,6 +11812,20 @@ function renderTransactions() {
       };
     }
 
+    if (isFullAccessRole()) {
+      const visibilityButton = document.createElement('button');
+      visibilityButton.className = 'btn u-fs-08';
+      visibilityButton.type = 'button';
+      visibilityButton.textContent = `🔒 ${t.hiddenFromStaffIds?.length ? 'Visibility' : 'Restrict'}`;
+      visibilityButton.title = 'Choose which staff can see this invoice';
+      visibilityButton.style.cssText = 'display:inline-block; padding:6px 8px; margin:0 2px;';
+      visibilityButton.addEventListener('click', event => {
+        event.stopPropagation();
+        openInvoiceVisibilityModal(t);
+      });
+      tr.lastElementChild?.appendChild(visibilityButton);
+    }
+
     return tr;
   });
 
@@ -11846,6 +11918,10 @@ async function searchTransactionsByRange() {
 
 async function downloadBillAsPDF(transactionIndex) {
   const transaction = transactions[transactionIndex];
+  if (transaction && !canAccessInvoice(transaction)) {
+    await showAppAlert('You do not have access to this invoice.', 'Access Denied');
+    return;
+  }
   const receiptModal = document.getElementById('receiptModal');
   const originalDisplayStyle = receiptModal.style.display;
 
@@ -12032,6 +12108,10 @@ function populateReceiptContent(transaction) {
 
 async function deleteTransaction(index, permission = 'sales.delete') {
   const transactionToDelete = Array.isArray(transactions) ? transactions[index] : null;
+  if (transactionToDelete && !canAccessInvoice(transactionToDelete)) {
+    await showAppAlert('You do not have access to this invoice.', 'Access Denied');
+    return;
+  }
   if (!requireActionPermission(permission, 'deleting this transaction')) return;
   if (!canModifyTransaction(transactionToDelete, permission)) {
     await showAppAlert(getTransactionActionLockTitle(transactionToDelete, permission), 'Transaction Locked');
@@ -12245,7 +12325,7 @@ function renderReport() {
   let postRender = null;
   const now = new Date().toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
-  let filteredTransactions = transactions.filter(t => {
+  let filteredTransactions = getVisibleTransactions().filter(t => {
     if (reportDate) {
       const transactionDateStr = new Date(t.date).toISOString().split('T')[0];
       if (transactionDateStr !== reportDate) return false;
@@ -13097,7 +13177,7 @@ function getDashboardDateRange() {
 
 function getFilteredDashboardTransactions() {
   const { startDate, endDate } = getDashboardDateRange();
-  const allTx = deduplicateTransactions(Array.isArray(transactions) ? transactions : []);
+  const allTx = deduplicateTransactions(getVisibleTransactions());
   const isDateInRange = dateValue => {
     const date = new Date(dateValue);
     if (Number.isNaN(date.getTime())) return false;
@@ -15431,7 +15511,7 @@ let customerCompanySummaryCache = {
 
 function getCustomerAccountBalance(customer) {
   if (!customer || typeof customer !== 'object') return 0;
-  const customerTransactions = getTransactionsForCustomer(customer, customers, transactions);
+  const customerTransactions = getTransactionsForCustomer(customer, customers, getVisibleTransactions());
 
   return buildInvoiceListItems({
     customers: [customer],
@@ -15450,9 +15530,9 @@ function renderCustomerList() {
   };
   customers.forEach((customer, i) => {
     const outstandingBalance = getCustomerAccountBalance(customer);
-    const totalPaid = calculateCustomerTotalPaid(customer, customers, transactions);
+    const totalPaid = calculateCustomerTotalPaid(customer, customers, getVisibleTransactions());
     const companyKey = normalizeCompanyName(customer.companyName);
-    const customerTransactions = getTransactionsForCustomer(customer, customers, transactions);
+    const customerTransactions = getTransactionsForCustomer(customer, customers, getVisibleTransactions());
     const sales = customerTransactions.reduce((sum, transaction) =>
       sum + (Number(transaction?.total ?? transaction?.grandTotal ?? transaction?.amount ?? 0) || 0), 0);
     const customerTotals = { customers: 1, sales, paid: totalPaid, outstanding: outstandingBalance };
@@ -15576,7 +15656,7 @@ function getCustomerQuickMessageText(customer, template) {
   let customerBalance = Number(customer?.balance || customer?.outstanding || customer?.outstandingBalance || 0);
 
   if (customer && Array.isArray(transactions)) {
-    const customerTransactions = getTransactionsForCustomer(customer, customers, transactions);
+    const customerTransactions = getTransactionsForCustomer(customer, customers, getVisibleTransactions());
     customerBalance = buildInvoiceListItems({
       customers: [customer],
       transactions: customerTransactions
@@ -16023,6 +16103,10 @@ async function updateTransactionStatusByIndex(transactionIndex, status) {
   }
   const transaction = transactions[transactionIndex];
   if (!transaction || typeof status !== 'string') return null;
+  if (!canAccessInvoice(transaction)) {
+    await showAppAlert('You do not have access to this invoice.', 'Access Denied');
+    return null;
+  }
   if (!requireActionPermission('sales.edit', 'updating this transaction')) return null;
   if (!canModifyTransaction(transaction, 'sales.edit')) {
     await showAppAlert(getTransactionActionLockTitle(transaction, 'sales.edit'), 'Transaction Locked');
@@ -16283,6 +16367,112 @@ function createCustomerDebtInvoice(customer) {
 
 let currentInvoiceFilter = 'all';
 let currentInvoiceTableRows = [];
+let activeInvoiceVisibilityTransaction = null;
+
+function openInvoiceVisibilityModal(transaction) {
+  if (!isFullAccessRole()) {
+    showAppAlert('Only shop admins can change invoice visibility.', 'Access Denied');
+    return;
+  }
+  if (!transaction || !Array.isArray(staff)) return;
+
+  activeInvoiceVisibilityTransaction = transaction;
+  const invoiceNumber = getInvoiceNumber(transaction) || 'INV-UNKNOWN';
+  const title = document.getElementById('invoiceVisibilityTitle');
+  if (title) title.textContent = `Restrict Invoice ${invoiceNumber}`;
+
+  const staffList = document.getElementById('invoiceVisibilityStaffList');
+  if (!staffList) return;
+  staffList.innerHTML = '';
+  const hiddenStaffIds = new Set(normalizeInvoiceHiddenStaffIds(transaction.hiddenFromStaffIds));
+  const eligibleStaff = staff.filter(member => member && !isFullAccessRole(member.role));
+
+  if (eligibleStaff.length === 0) {
+    const emptyState = document.createElement('p');
+    emptyState.className = 'u-text-muted';
+    emptyState.textContent = 'There are no staff accounts to restrict.';
+    staffList.appendChild(emptyState);
+  } else {
+    eligibleStaff.forEach(member => {
+      const restrictionId = getInvoiceStaffRestrictionId(member);
+      if (!restrictionId) return;
+      const label = document.createElement('label');
+      label.style.cssText = 'display:flex; align-items:center; gap:10px; padding:8px 10px; border:1px solid var(--border-color); border-radius:8px;';
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.value = restrictionId;
+      checkbox.checked = hiddenStaffIds.has(restrictionId);
+      const name = document.createElement('span');
+      name.textContent = `${member.name || member.email || 'Staff'}${member.isActive === false ? ' (Inactive)' : ''}`;
+      label.append(checkbox, name);
+      staffList.appendChild(label);
+    });
+  }
+
+  document.getElementById('invoiceVisibilityModal').style.display = 'flex';
+  document.body.style.overflow = 'hidden';
+}
+
+function closeInvoiceVisibilityModal() {
+  const modal = document.getElementById('invoiceVisibilityModal');
+  if (modal) modal.style.display = 'none';
+  document.body.style.overflow = '';
+  activeInvoiceVisibilityTransaction = null;
+}
+
+async function saveInvoiceVisibilityRestrictions() {
+  if (!isFullAccessRole()) {
+    await showAppAlert('Only shop admins can change invoice visibility.', 'Access Denied');
+    return;
+  }
+  const transaction = activeInvoiceVisibilityTransaction;
+  if (!transaction || !transactions.includes(transaction)) {
+    await showAppAlert('The selected invoice could not be found. Refresh the invoice list and try again.', 'Invoice Not Found');
+    return;
+  }
+
+  const staffList = document.getElementById('invoiceVisibilityStaffList');
+  const hiddenFromStaffIds = normalizeInvoiceHiddenStaffIds(
+    Array.from(staffList?.querySelectorAll('input[type="checkbox"]:checked') || [])
+      .map(checkbox => checkbox.value)
+  );
+  transaction.hiddenFromStaffIds = hiddenFromStaffIds;
+  transaction.updatedAt = new Date().toISOString();
+  transaction.synced = false;
+  transaction.syncStatus = 'pending';
+
+  try {
+    await saveState('transactions', transactions, { enqueueSync: false });
+    await enqueueTransactionSync(transaction);
+    auditMutation('invoice_visibility_updated', 'sales', {
+      transactionId: transaction.id || transaction.recordId || transaction.date,
+      invoiceNumber: getInvoiceNumber(transaction),
+      hiddenStaffCount: hiddenFromStaffIds.length
+    });
+    closeInvoiceVisibilityModal();
+    renderInvoices();
+    renderTransactions();
+    updateDashboard();
+  } catch (error) {
+    console.error('[INVOICE] Failed to save invoice visibility restrictions:', error);
+    await showAppAlert(
+      'The restriction could not be fully saved or synced. Check your connection and try again.',
+      'Save Failed'
+    );
+  }
+}
+
+window.openInvoiceVisibilityModal = openInvoiceVisibilityModal;
+window.closeInvoiceVisibilityModal = closeInvoiceVisibilityModal;
+window.saveInvoiceVisibilityRestrictions = saveInvoiceVisibilityRestrictions;
+window.openInvoiceVisibilityForTransaction = function openInvoiceVisibilityForTransaction(transactionIndex) {
+  if (!isFullAccessRole()) {
+    showAppAlert('Only shop admins can change invoice visibility.', 'Access Denied');
+    return;
+  }
+  const transaction = transactions[Number(transactionIndex)];
+  if (transaction) openInvoiceVisibilityModal(transaction);
+};
 
 function setInvoiceFilter(filter = 'all') {
   currentInvoiceFilter = String(filter || 'all').toLowerCase();
@@ -16330,7 +16520,7 @@ function normalizeInvoiceValue(value) {
 function getServiceInvoiceRows() {
   const invoiceRows = buildInvoiceListItems({
     customers: Array.isArray(customers) ? customers : [],
-    transactions: Array.isArray(transactions) ? transactions : []
+    transactions: getVisibleTransactions()
   });
 
   return invoiceRows.filter(row => {
@@ -16420,6 +16610,9 @@ async function handleInvoiceStatusButtonClick(status) {
   if (txIndex < 0) {
     return showAppAlert('Service invoice not found. Check the invoice selection and try again.', 'Invoice Not Found');
   }
+  if (!canAccessInvoice(transactions[txIndex])) {
+    return showAppAlert('You do not have access to this invoice.', 'Access Denied');
+  }
   const updatedTransaction = await updateTransactionStatusByIndex(txIndex, status);
   if (updatedTransaction) {
     closeInvoiceStatusModal();
@@ -16434,7 +16627,7 @@ function renderInvoices() {
   const invoiceSearchValue = String(document.getElementById('invoiceSearch')?.value || '').trim();
   const invoiceRows = buildInvoiceListItems({
     customers: Array.isArray(customers) ? customers : [],
-    transactions: Array.isArray(transactions) ? transactions : []
+    transactions: getVisibleTransactions()
   });
   populateInvoiceSalesByFilter(invoiceRows);
   let repairedInvoiceData = false;
@@ -16674,6 +16867,18 @@ function renderInvoices() {
           if (transactionIndex >= 0) deleteTransaction(transactionIndex, 'invoices.delete');
         });
         actionWrapper.appendChild(deleteInvoiceButton);
+        if (isFullAccessRole()) {
+          const visibilityButton = document.createElement('button');
+          visibilityButton.className = 'btn invoice-action-btn';
+          visibilityButton.type = 'button';
+          visibilityButton.textContent = `🔒 Visibility${row.transaction?.hiddenFromStaffIds?.length ? ` (${row.transaction.hiddenFromStaffIds.length})` : ''}`;
+          visibilityButton.title = 'Choose which staff can see this invoice';
+          visibilityButton.addEventListener('click', event => {
+            event.stopPropagation();
+            openInvoiceVisibilityModal(row.transaction);
+          });
+          actionWrapper.appendChild(visibilityButton);
+        }
         if (isDraft) {
           const confirmDraftButton = document.createElement('button');
           confirmDraftButton.className = 'btn invoice-action-btn';
@@ -16807,6 +17012,10 @@ async function showInvoiceAdjustmentPrompt(transactionOrCustomer) {
   if (!resolvedTransaction) return;
 
   const activeTransaction = transaction || resolvedTransaction;
+  if (!canAccessInvoice(activeTransaction)) {
+    await showAppAlert('You do not have access to this invoice.', 'Access Denied');
+    return;
+  }
   if (!canModifyTransaction(activeTransaction, 'invoices.adjust')) {
     await showAppAlert(getTransactionActionLockTitle(activeTransaction, 'invoices.adjust'), 'Transaction Locked');
     return;
@@ -17879,7 +18088,7 @@ async function saveStockAdjustment() {
 
     if (dependentDishes.length > 0) {
       // Identify top 5 best-selling items from transaction history
-      const itemSales = transactions.flatMap(t => t.items || []).reduce((acc, item) => {
+      const itemSales = getVisibleTransactions().flatMap(t => t.items || []).reduce((acc, item) => {
         acc[item.name] = (acc[item.name] || 0) + (item.qty || 0);
         return acc;
       }, {});
@@ -21459,6 +21668,19 @@ try {
 function completePinLogin(role, permissions, staffName) {
   // Dismiss any lingering error popups from previous failed PIN attempts
   try { closeAppPopup({ confirmed: false, value: null }); } catch (e) { /* ignore */ }
+  closeReceiptModal();
+  closeInvoiceVisibilityModal();
+  ['transactionEditModal', 'invoiceStatusModal'].forEach(modalId => {
+    const modal = document.getElementById(modalId);
+    if (modal) modal.style.display = 'none';
+  });
+  const receiptModal = document.getElementById('receiptModal');
+  if (receiptModal) delete receiptModal._transactionData;
+  const receiptContent = document.getElementById('receiptContent');
+  if (receiptContent) receiptContent.innerHTML = '';
+  const reportOutput = document.getElementById('reportOutput');
+  if (reportOutput) reportOutput.innerHTML = '';
+  document.body.style.overflow = '';
 
   isPinVerified = true;
   currentUserRole = role;
@@ -21482,6 +21704,10 @@ function completePinLogin(role, permissions, staffName) {
 
   updateAuthUI(currentUser);
   applyRolePermissions();
+  renderInvoices();
+  renderTransactions();
+  renderCustomerList();
+  updateDashboard();
   checkShopStatus();
 
   const overlay = document.getElementById('login-overlay');
@@ -22012,10 +22238,11 @@ window.addEventListener('appinstalled', () => {
 });
 // ===== Data Export/Import =====
 function exportTransactionsToCSV() {
-  if (transactions.length === 0) return alert("No transactions to export.");
+  const exportableTransactions = getVisibleTransactions();
+  if (exportableTransactions.length === 0) return alert("No transactions to export.");
   let csvContent = "data:text/csv;charset=utf-8,";
   csvContent += "Date,Server,Item Name,Quantity,Price,Total,Payment Method,Notes\r\n";
-  transactions.forEach(t => {
+  exportableTransactions.forEach(t => {
     t.items.forEach(item => {
       const row = [
         `"${new Date(t.date).toLocaleString()}"`, `"${t.customerName}"`,
@@ -22034,6 +22261,10 @@ function exportTransactionsToCSV() {
 }
 
 function backupAllData() {
+  if (!isFullAccessRole()) {
+    showAppAlert('Only shop admins can create a full data backup.', 'Access Denied');
+    return;
+  }
   const dataToBackup = {
     backupVersion: 3,
     exportedAt: new Date().toISOString(),
@@ -22066,6 +22297,10 @@ function backupAllData() {
 }
 
 async function restoreData() {
+  if (!isFullAccessRole()) {
+    await showAppAlert('Only shop admins can restore a full data backup.', 'Access Denied');
+    return;
+  }
   const fileInput = document.getElementById('restoreFile');
   if (fileInput.files.length === 0) {
     await showAppAlert("Please select a backup file to restore.", "Missing File");
