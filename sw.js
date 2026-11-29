@@ -1,4 +1,5 @@
-const CACHE_NAME = 'yoshop-v117';
+const CACHE_NAME = 'yoshop-v120';
+const isGitHubPreview = self.location.hostname.endsWith('.github.dev');
 
 const APP_SHELL_URLS = [
   '/',
@@ -29,6 +30,8 @@ const APP_SHELL_URLS = [
   '/service-ticket-page.css?v=20261109-service-ticket-layout-v5',
   '/kiosk.js?v=20261109-service-ticket-v4',
   '/invoice-utils.mjs',
+  '/business-mode-utils.mjs',
+  '/clinic-utils.mjs',
   '/pharmacy-utils.mjs',
   '/water-station-utils.mjs',
 
@@ -88,6 +91,8 @@ const QUERYLESS_APP_PATHS = new Set([
   '/assetlinks.json',
   '/app.js',
   '/invoice-utils.mjs',
+  '/business-mode-utils.mjs',
+  '/clinic-utils.mjs',
   '/pharmacy-utils.mjs',
   '/water-station-utils.mjs',
   '/style.css',
@@ -143,7 +148,7 @@ async function cacheAppShell() {
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
-  event.waitUntil(cacheAppShell());
+  event.waitUntil(isGitHubPreview ? Promise.resolve() : cacheAppShell());
 });
 
 self.addEventListener('activate', (event) => {
@@ -162,6 +167,7 @@ self.addEventListener('fetch', (event) => {
   const { request } = event;
 
   if (request.method !== 'GET') return;
+  if (isGitHubPreview) return;
 
   if (
     request.url.includes('fiveserver.js') ||
@@ -199,6 +205,13 @@ self.addEventListener('fetch', (event) => {
 
         if (request.destination === 'style') {
           return new Response('', { headers: { 'Content-Type': 'text/css' } });
+        }
+
+        if (request.destination === 'script') {
+          return new Response('/* Offline: script resource unavailable */', {
+            status: 503,
+            headers: { 'Content-Type': 'text/javascript; charset=utf-8' }
+          });
         }
 
         if (request.destination === 'image') {

@@ -112,7 +112,7 @@ test('optional customer company details are saved and included on receipt and A4
   const htmlSource = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 
   assert.match(htmlSource, /id="customerCompanyInput"[^>]*optional/i);
-  assert.match(htmlSource, /<th>Company<\/th>/);
+  assert.match(htmlSource, /<th\b[^>]*>Company<\/th>/);
   assert.doesNotMatch(htmlSource, /id="customerContactInput"/);
   assert.match(appSource, /companyName:\s*document\.getElementById\('customerCompanyInput'\)/);
   assert.match(appSource, /contact:\s*existingCustomer\?\.contact/);

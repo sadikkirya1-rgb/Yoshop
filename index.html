@@ -11,7 +11,7 @@
   <link rel="icon" type="image/png" href="assets/icons/android192x192.png">
   <!-- Using android192x192.png as the default favicon -->
   <link rel="canonical" href="https://yoshop.netlify.app/"> <!-- Updated canonical URL -->
-  <link rel="stylesheet" href="style.css?v=20261116-receipt-action-toolbar-v2">
+  <link rel="stylesheet" href="style.css?v=20261129-healthcare-modes-v1">
   <script>
     const previewTunnel = location.hostname.endsWith('.github.dev') || location.hostname.endsWith('.app.github.dev');
     if (!previewTunnel) {
@@ -45,7 +45,7 @@
   <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
   <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-  <script type="module" src="app.js?v=20261116-receipt-action-toolbar-v1"></script>
+  <script type="module" src="app.js?v=20261129-healthcare-modes-v1"></script>
   <script>
     // Safety stubs to prevent ReferenceError from inline onclicks
     window.loginWithPIN = window.loginWithPIN || function() { console.warn('loginWithPIN called before app module loaded'); };
@@ -376,6 +376,10 @@
           <strong>Prescription record</strong>
           <small style="display:block; margin:4px 0 8px; color:#6b7280;">Required for prescription-only items. This records the supplied prescription; it does not verify a prescriber.</small>
           <div class="input-row">
+            <label for="pharmacyPatientRecord">Link patient profile (optional):</label>
+            <select id="pharmacyPatientRecord" onchange="selectPharmacyPatientRecord(this.value)"></select>
+          </div>
+          <div class="input-row">
             <input id="pharmacyPatientName" type="text" placeholder="Patient name" autocomplete="off">
             <input id="pharmacyPrescriberName" type="text" placeholder="Prescriber name" autocomplete="off">
           </div>
@@ -586,6 +590,7 @@
 
   <!-- This div is for printing only -->
   <div id="printArea" class="receipt-print-area"></div>
+  <div id="patientPrintArea" class="receipt-print-area" style="display:none;"></div>
 
   <!-- Update Overlay (Hidden by default) -->
   <div id="update-overlay">
@@ -1131,10 +1136,10 @@
 
       <!-- Customer Management -->
       <section id="customerTab">
-        <h3>👤 Customer Management</h3>
+        <h3 id="customerManagementHeading">👤 Customer Management</h3>
         <div class="form-panel">
           <div id="addCustomerFormContainer">
-            <h5 style="margin-top: 0;">Add/Edit Customer</h5>
+            <h5 id="customerFormHeading" style="margin-top: 0;">Add/Edit Customer</h5>
             <input type="hidden" id="customerIndex">
             <div class="input-row">
               <input type="text" id="customerNameInput" placeholder="Customer Name" class="u-flex-2">
@@ -1143,18 +1148,49 @@
               <input type="email" id="customerEmailInput" placeholder="Email" class="u-flex-2">
               <input type="text" id="customerWhatsAppInput" placeholder="WhatsApp Number" class="u-flex-2">
             </div>
-            <div class="input-row"><input type="text" id="customerCompanyInput" placeholder="Company Name (optional)"></div>
+            <div class="input-row" id="customerCompanyInputRow"><input type="text" id="customerCompanyInput" placeholder="Company Name (optional)"></div>
             <div class="input-row"><input type="text" id="customerAddressInput" placeholder="Address"></div>
+            <div id="clinicPatientFields" class="clinic-patient-fields" hidden>
+              <div class="input-row">
+                <label for="patientDateOfBirthInput">Date of birth (optional)</label>
+                <input type="date" id="patientDateOfBirthInput">
+              </div>
+              <div class="input-row">
+                <label for="patientEmergencyContactNameInput">Emergency contact (optional)</label>
+                <input type="text" id="patientEmergencyContactNameInput" maxlength="120" placeholder="Contact name">
+                <input type="tel" id="patientEmergencyContactPhoneInput" maxlength="40" placeholder="Contact phone">
+              </div>
+              <p class="u-fs-08 u-text-muted">Collect only information needed for care. Clinic mode currently supports registration and appointment scheduling, not diagnoses or treatment records.</p>
+            </div>
             <div class="input-row" style="justify-content: flex-end;">
               <button class="btn" id="saveCustomerBtn" onclick="addCustomer()">💾 Save Customer</button>
               <button class="btn btn-secondary" onclick="toggleAddCustomerForm(false)">❌ Cancel</button>
             </div>
           </div>
+          <div id="clinicAppointmentWorkspace" class="clinic-appointment-workspace" hidden>
+            <h4>Clinic appointments</h4>
+            <p class="u-fs-08 u-text-muted">Basic scheduling and check-in only. Do not enter diagnoses or sensitive clinical notes here.</p>
+            <div class="input-row">
+              <label for="clinicAppointmentPatient">Patient</label>
+              <select id="clinicAppointmentPatient"></select>
+              <label for="clinicAppointmentDateTime">Date and time</label>
+              <input type="datetime-local" id="clinicAppointmentDateTime">
+              <label for="clinicAppointmentProvider">Provider (optional)</label>
+              <input type="text" id="clinicAppointmentProvider" maxlength="120" placeholder="Provider name">
+              <button class="btn" id="scheduleClinicAppointmentButton" type="button" onclick="scheduleClinicAppointment()">Schedule appointment</button>
+            </div>
+            <div class="u-overflow-x-auto">
+              <table class="table-excel">
+                <thead><tr><th>Date and time</th><th>Patient</th><th>Provider</th><th>Status</th><th>Actions</th></tr></thead>
+                <tbody id="clinicAppointmentListBody"></tbody>
+              </table>
+            </div>
+          </div>
           <div id="customerListHeader" style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
-            <h5 style="margin: 0;">All Customers</h5>
+            <h5 id="customerListHeading" style="margin: 0;">All Customers</h5>
             <button class="btn" id="addCustomerBtn" onclick="toggleAddCustomerForm(true)">➕ Add New Customer</button>
           </div>
-          <div class="input-row u-mt-10" style="gap: 10px; flex-wrap: wrap; align-items:flex-end;">
+          <div id="customerBulkNotifications" class="input-row u-mt-10" style="gap: 10px; flex-wrap: wrap; align-items:flex-end;">
             <div style="flex: 1 1 320px; min-width: 220px;">
               <label for="customerStatusMessageInput" style="display:block; margin-bottom:4px; font-size:0.85rem;">Notification message (used for WhatsApp and email)</label>
               <input type="text" id="customerStatusMessageInput" placeholder="Optional custom message" style="width:100%; padding:8px 10px; border-radius:8px; border:1px solid #cbd5e1;" />
@@ -1171,15 +1207,15 @@
           </div>
           <div class="data-table-toolbar" data-table-controls="customerListBody" data-table-search-priority="customer-name">
             <input type="search" data-table-search placeholder="Search customers..." aria-label="Search customers">
-            <label for="customerCompanyFilter">Company:</label>
+            <label id="customerCompanyFilterLabel" for="customerCompanyFilter">Company:</label>
             <select id="customerCompanyFilter" data-company-filter aria-label="Filter customers by company">
               <option value="all">All companies</option>
             </select>
             <div class="customer-filter-buttons" role="group" aria-label="Filter customers">
               <button type="button" class="btn btn-secondary" data-customer-filter="all" aria-pressed="true">All</button>
-              <button type="button" class="btn btn-secondary" data-customer-filter="outstanding" aria-pressed="false">Outstanding</button>
-              <button type="button" class="btn btn-secondary" data-customer-filter="credit" aria-pressed="false">Credit</button>
-              <button type="button" class="btn btn-secondary" data-customer-filter="paid" aria-pressed="false">Paid</button>
+              <button type="button" class="btn btn-secondary customer-financial-filter" data-customer-filter="outstanding" aria-pressed="false">Outstanding</button>
+              <button type="button" class="btn btn-secondary customer-financial-filter" data-customer-filter="credit" aria-pressed="false">Credit</button>
+              <button type="button" class="btn btn-secondary customer-financial-filter" data-customer-filter="paid" aria-pressed="false">Paid</button>
               <button type="button" class="btn btn-secondary" data-customer-filter="whatsapp" aria-pressed="false">WhatsApp</button>
               <button type="button" class="btn btn-secondary" data-customer-filter="email" aria-pressed="false">Email</button>
             </div>
@@ -1192,14 +1228,14 @@
                 <th style="width: 36px; text-align: center;"><input type="checkbox" id="selectAllCustomers" onchange="toggleSelectAllCustomers(this.checked)"></th>
                 <th>#</th>
                 <th>Name</th>
-                <th>Company</th>
-                <th>Membership</th>
-                <th class="u-text-right">Points</th>
+                <th class="customer-company-column">Company</th>
+                <th class="customer-loyalty-column">Membership</th>
+                <th class="customer-loyalty-column u-text-right">Points</th>
                 <th>WhatsApp</th>
                 <th>Email</th>
                 <th>Address</th>
-                <th>Total Paid</th>
-                <th>Outstanding</th>
+                <th class="customer-financial-column">Total Paid</th>
+                <th class="customer-financial-column">Outstanding</th>
                 <th style="text-align: right;">Actions</th>
               </tr>
             </thead>
@@ -2283,33 +2319,6 @@
               <input type="number" id="loyaltyGoldSpendThreshold" min="0" step="1" value="1500">
             </div>
             <small class="u-fs-08 u-text-muted">New sales earn points only on amounts collected. Existing sales are not automatically backfilled.</small>
-            <h4>Sales workflow</h4>
-            <div class="input-row">
-              <label for="waterRefillingMode">Water refilling station:</label>
-              <label style="display:flex; align-items:center; gap:8px; margin:0;">
-                <input type="checkbox" id="waterRefillingMode">
-                <span>Enable the water station workspace, container ledger, deliveries, and quality/production logs</span>
-              </label>
-            </div>
-            <small class="u-fs-08 u-text-muted">Water Refilling Mode keeps the normal Shop checkout, customers, purchases, stock, and reports, and adds station-specific records. Save Settings to apply on this shop’s devices.</small>
-            <div class="input-row">
-              <label for="serviceMode">Service-only workflow:</label>
-              <label style="display:flex; align-items:center; gap:8px; margin:0;">
-                <input type="checkbox" id="serviceMode" onchange="toggleServiceMode()">
-                <span>Use service workflow states and turn off stock tracking</span>
-              </label>
-            </div>
-            <small class="u-fs-08 u-text-muted">Leave this off to use the standard stock-tracked product sales workflow.</small>
-            <h4>Optional business modules</h4>
-            <div class="input-row">
-              <label for="pharmacyMode">Pharmacy inventory:</label>
-              <label style="display:flex; align-items:center; gap:8px; margin:0;">
-                <input type="checkbox" id="pharmacyMode">
-                <span>Enable medicine batches, expiry-aware dispensing, and ordinary prescription capture</span>
-              </label>
-            </div>
-            <small class="u-fs-08 u-text-muted">Pharmacy inventory requires stock tracking, so it cannot be used with the service-only workflow. Controlled medicines and regulatory compliance workflows are not included; confirm current requirements with the relevant authorities.</small>
-            <small class="u-fs-08 u-text-muted">Water Station mode includes basic production volume and quality logs. These are operational records, not water certification or a replacement for required testing.</small>
             <div class="dashboard-card-settings">
               <h4>Dashboard Cards</h4>
               <label class="dashboard-card-setting-option dashboard-card-setting-all">
@@ -2352,6 +2361,54 @@
               </div>
               <div id="logoSizeReadout" style="display:none; margin-top:4px; font-size:11px; color:#4a5568;">No image selected</div>
             </div>
+            <button class="btn" onclick="saveSettings()">Save Settings</button>
+          </div>
+        </div>
+
+        <div class="settings-group" id="businessModeSettings">
+          <h4 class="settings-header">Business Mode</h4>
+          <div class="settings-content">
+            <h4>Business type</h4>
+            <p class="u-fs-08 u-text-muted">Choose one business type:</p>
+            <div class="business-mode-options" role="radiogroup" aria-label="Choose business type">
+              <label class="business-mode-option">
+                <input type="radio" name="businessMode" value="shop" checked>
+                <span class="business-mode-option-copy"><strong>General Shop</strong><small>Standard stock-tracked retail workflow.</small></span>
+              </label>
+              <label class="business-mode-option">
+                <input type="radio" name="businessMode" value="pharmacy">
+                <span class="business-mode-option-copy"><strong>Pharmacy</strong><small>Medicine inventory, batches, expiry tracking, and prescriptions.</small></span>
+              </label>
+              <label class="business-mode-option">
+                <input type="radio" name="businessMode" value="clinic">
+                <span class="business-mode-option-copy"><strong>Clinic</strong><small>Patient registration and basic appointment scheduling.</small></span>
+              </label>
+              <label class="business-mode-option">
+                <input type="radio" name="businessMode" value="pharmacy-clinic">
+                <span class="business-mode-option-copy"><strong>Pharmacy + Clinic</strong><small>Combined pharmacy and outpatient clinic workflows.</small></span>
+              </label>
+            </div>
+            <small class="u-fs-08 u-text-muted">Pharmacy includes medicine inventory, batch expiry tracking, and ordinary prescription capture. Clinic adds patient registration and basic appointment scheduling. This is not a full electronic health-record or hospital system.</small>
+            <small class="u-fs-08 u-text-muted">Pharmacy inventory requires stock tracking and cannot be combined with the service-only workflow. Controlled-medicine and local regulatory workflows are not included; confirm requirements with the relevant authorities.</small>
+            <small class="u-fs-08 u-text-muted">Patient details use existing customer records and permissions. Review local privacy requirements before storing real patient information.</small>
+            <h4>Additional workflows</h4>
+            <div class="input-row">
+              <label for="waterRefillingMode">Water refilling station:</label>
+              <label style="display:flex; align-items:center; gap:8px; margin:0;">
+                <input type="checkbox" id="waterRefillingMode">
+                <span>Enable the water station workspace, container ledger, deliveries, and quality/production logs</span>
+              </label>
+            </div>
+            <small class="u-fs-08 u-text-muted">Water Refilling Mode keeps the normal Shop checkout, customers, purchases, stock, and reports, and adds station-specific records. Save Settings to apply on this shop’s devices.</small>
+            <small class="u-fs-08 u-text-muted">Water Station mode includes basic production volume and quality logs. These are operational records, not water certification or a replacement for required testing.</small>
+            <div class="input-row">
+              <label for="serviceMode">Service-only workflow:</label>
+              <label style="display:flex; align-items:center; gap:8px; margin:0;">
+                <input type="checkbox" id="serviceMode" onchange="toggleServiceMode()">
+                <span>Use service workflow states and turn off stock tracking</span>
+              </label>
+            </div>
+            <small class="u-fs-08 u-text-muted">Leave this off to use the standard stock-tracked product sales workflow.</small>
             <button class="btn" onclick="saveSettings()">Save Settings</button>
           </div>
         </div>
@@ -2509,6 +2566,9 @@
         </div>
         <div id="pharmacyModeBanner" style="display:none; text-align:center; padding:8px 10px; background:#ecfdf5; color:#166534; border:1px solid #86efac; border-radius:8px; font-weight:700; font-size:0.82rem; margin-top:8px;">
           PHARMACY INVENTORY ACTIVE — Use recorded batches and check prescription details for prescription-only items. Controlled-medicine workflows are not included.
+        </div>
+        <div id="clinicModeBanner" style="display:none; text-align:center; padding:8px 10px; background:#eff6ff; color:#1e40af; border:1px solid #93c5fd; border-radius:8px; font-weight:700; font-size:0.82rem; margin-top:8px;">
+          CLINIC MODE ACTIVE — Patient registration and appointment scheduling only. This is not a certified medical-record system.
         </div>
         <div id="subscription-footer-status" style="font-size: 0.78em; color: #6c757d; margin-top:8px;">Checking plan status...</div>
       </div>

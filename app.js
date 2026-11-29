@@ -27,6 +27,8 @@ import { BUILT_IN_CUSTOMER_QUICK_MESSAGES, resolveCustomerQuickMessage } from '.
 import { buildInvoiceListItems, mergeTransactionsPreservingDuplicates, deduplicateTransactions, getTransactionDuplicateKey, summarizeDebtInvoices, filterInvoiceRowsByStatus, filterInvoiceRowsBySalesBy, filterInvoiceRowsBySearch, calculateTotalExpenses, calculateTotalWastageLoss, calculatePurchaseAmount, summarizePurchaseImpact, calculateDashboardRevenueMetrics, calculateInvoicePaymentSummary, calculateDashboardPaymentMethodTotals, calculateInternalFundsAvailability, reverseLastInvoiceAdjustment, INVOICE_ROWS_PER_PAGE, paginateInvoiceItems, calculateInvoiceItemQuantityDeltas, retainTransactionsOutsideDateRange, getTransactionsForCustomer, calculateCustomerTotalPaid, reconcileCustomerTransactionReferences as reconcileCustomerTransactionRecords, isInvoiceVisibleToStaff, normalizeInvoiceHiddenStaffIds } from './invoice-utils.mjs';
 import { calculateWaterContainerBalances, calculateWaterDailyCloseTotals, calculateWaterSaleTotal, calculateWaterSalesReport, filterWaterStationRecordsByDate, getWaterMaintenanceStatus, getWaterStationInventoryItems, getWaterStationInvoiceDetails, mergeWaterStationRecords, summarizeWaterStation } from './water-station-utils.mjs';
 import { allocatePharmacyBatches, getPharmacyAvailableStock, getPharmacyPrescriptionErrors, receivePharmacyBatch, removePharmacyBatches, restorePharmacyBatchAllocations, sumPharmacyBatchStock } from './pharmacy-utils.mjs';
+import { getBusinessModeConflict, normalizeBusinessMode, normalizeBusinessModeSettings } from './business-mode-utils.mjs';
+import { createClinicAppointment, isValidPatientBirthDate, transitionClinicAppointment } from './clinic-utils.mjs';
 
 // Your web app's Firebase configuration
 // For Firebase JS SDK v7.20.0 and later, measurementId is optional
@@ -3182,15 +3184,36 @@ const defaultSettings = {
   ShopAdminPIN: "1234", // Default ShopAdmin PIN
   transactionEditWindowMinutes: 30,
   ...DEFAULT_LOYALTY_SETTINGS,
+  businessMode: 'shop',
   serviceMode: false,
   pharmacyMode: false,
+  clinicMode: false,
   waterRefillingMode: false,
   invoiceDateFormat: 'locale',
   invoiceCustomDateFormat: '',
   customerQuickMessages: []
 };
-let settings = { ...defaultSettings };
+let settings = normalizeBusinessModeSettings(defaultSettings);
 const defaultStaff = [];
+
+function getActiveBusinessMode() {
+  return normalizeBusinessMode(settings);
+}
+
+function getSelectedBusinessMode() {
+  return document.querySelector('#businessModeSettings input[name="businessMode"]:checked')?.value || getActiveBusinessMode();
+}
+
+function setSelectedBusinessMode(mode) {
+  const selectedMode = normalizeBusinessMode({ businessMode: mode });
+  document.querySelectorAll('#businessModeSettings input[name="businessMode"]').forEach(input => {
+    input.checked = input.value === selectedMode;
+  });
+}
+
+function isPatientMode() {
+  return settings?.pharmacyMode === true || settings?.clinicMode === true;
+}
 
 let printerDevice = null;
 let printerType = null; // 'USB' or 'BLUETOOTH'
@@ -6648,6 +6671,10 @@ window.createCustomerDebtInvoice = createCustomerDebtInvoice;
 window.showInvoiceAdjustmentPrompt = showInvoiceAdjustmentPrompt;
 window.editCustomer = editCustomer;
 window.deleteCustomer = deleteCustomer;
+window.printPatientSummary = printPatientSummary;
+window.scheduleClinicAppointment = scheduleClinicAppointment;
+window.updateClinicAppointmentStatus = updateClinicAppointmentStatus;
+window.selectPharmacyPatientRecord = selectPharmacyPatientRecord;
 window.downloadCurrentReceiptAsPDF = downloadCurrentReceiptAsPDF;
 window.downloadCurrentReceiptAsJPG = downloadCurrentReceiptAsJPG;
 window.shareReceipt = shareReceipt;
@@ -7396,8 +7423,16 @@ function attachPharmacyAllocations(items, plan) {
 }
 
 function readPharmacyPrescriptionForm() {
+  const patientName = document.getElementById('pharmacyPatientName')?.value.trim() || '';
+  const selectedPatientId = document.getElementById('pharmacyPatientRecord')?.value || '';
+  const linkedPatient = selectedPatientId
+    ? customers.find(patient => String(getEnterpriseRecordId(patient) || '') === selectedPatientId)
+    : null;
   return {
-    patientName: document.getElementById('pharmacyPatientName')?.value.trim() || '',
+    patientName,
+    ...(linkedPatient && linkedPatient.name === patientName
+      ? { patientId: String(getEnterpriseRecordId(linkedPatient)) }
+      : {}),
     prescriberName: document.getElementById('pharmacyPrescriberName')?.value.trim() || '',
     date: document.getElementById('pharmacyPrescriptionDate')?.value || '',
     reference: document.getElementById('pharmacyPrescriptionReference')?.value.trim() || '',
@@ -7446,7 +7481,28 @@ function getPharmacyItemSignature(transaction) {
 function updatePharmacyPrescriptionFields(items = activeOrders[CART_ID]?.items) {
   const section = document.getElementById('pharmacyPrescriptionFields');
   if (!section) return;
+  updatePharmacyPatientOptions();
   section.style.display = hasPrescriptionRequiredItem(items) ? 'block' : 'none';
+}
+
+function updatePharmacyPatientOptions() {
+  const select = document.getElementById('pharmacyPatientRecord');
+  if (!select) return;
+  const selectedId = select.value;
+  select.replaceChildren(new Option('No linked patient profile', ''));
+  customers.forEach(patient => {
+    const patientId = String(getEnterpriseRecordId(patient) || '');
+    if (patientId) select.add(new Option(patient.name || 'Patient', patientId));
+  });
+  if ([...select.options].some(option => option.value === selectedId)) {
+    select.value = selectedId;
+  }
+}
+
+function selectPharmacyPatientRecord(patientId = '') {
+  const patient = customers.find(entry => String(getEnterpriseRecordId(entry) || '') === String(patientId || ''));
+  const nameInput = document.getElementById('pharmacyPatientName');
+  if (patient && nameInput) nameInput.value = patient.name || '';
 }
 
 function getOrderStatusLabel(status = 'pending') {
@@ -7514,8 +7570,6 @@ function applyPharmacyModeUI(enabled = settings?.pharmacyMode === true) {
   document.body.classList.toggle('pharmacy-mode', enabled);
   const banner = document.getElementById('pharmacyModeBanner');
   if (banner) banner.style.display = enabled ? 'block' : 'none';
-  const pharmacySettings = document.getElementById('pharmacyMode');
-  if (pharmacySettings) pharmacySettings.checked = enabled;
   const stockFields = document.getElementById('pharmacyStockFields');
   if (stockFields) stockFields.style.display = enabled ? 'block' : 'none';
   const batchFields = document.getElementById('purchasePharmacyBatchFields');
@@ -7524,6 +7578,54 @@ function applyPharmacyModeUI(enabled = settings?.pharmacyMode === true) {
   ) ? 'flex' : 'none';
   toggleStockMedicineFields();
   updatePharmacyPrescriptionFields();
+}
+
+function applyClinicModeUI(enabled = settings?.clinicMode === true) {
+  const previousClinicMode = document.body.classList.contains('clinic-mode');
+  const previousPatientMode = document.body.classList.contains('patient-mode');
+  const patientMode = isPatientMode();
+  document.body.classList.toggle('clinic-mode', enabled);
+  document.body.classList.toggle('patient-mode', patientMode);
+  const banner = document.getElementById('clinicModeBanner');
+  if (banner) banner.style.display = enabled ? 'block' : 'none';
+
+  const entityLabel = patientMode ? 'Patient' : 'Customer';
+  const heading = document.getElementById('customerManagementHeading');
+  const formHeading = document.getElementById('customerFormHeading');
+  const listHeading = document.getElementById('customerListHeading');
+  const addButton = document.getElementById('addCustomerBtn');
+  const nameInput = document.getElementById('customerNameInput');
+  const searchInput = document.querySelector('[data-table-controls="customerListBody"] [data-table-search]');
+  const companyFilter = document.getElementById('customerCompanyFilter');
+  const companyFilterLabel = document.getElementById('customerCompanyFilterLabel');
+  const companyInputRow = document.getElementById('customerCompanyInputRow');
+  const patientFields = document.getElementById('clinicPatientFields');
+  const appointmentWorkspace = document.getElementById('clinicAppointmentWorkspace');
+  const dateOfBirthInput = document.getElementById('patientDateOfBirthInput');
+  const summary = document.getElementById('customerCompanySummary');
+  const bulkNotifications = document.getElementById('customerBulkNotifications');
+
+  if (heading) heading.textContent = `👤 ${patientMode ? 'Patient' : 'Customer'} Management`;
+  if (formHeading) formHeading.textContent = `Add/Edit ${entityLabel}`;
+  if (listHeading) listHeading.textContent = `All ${patientMode ? 'Patients' : 'Customers'}`;
+  if (addButton) addButton.textContent = `➕ ${patientMode ? 'Register Patient' : 'Add New Customer'}`;
+  if (nameInput) nameInput.placeholder = `${entityLabel} Name`;
+  if (searchInput) {
+    searchInput.placeholder = `Search ${patientMode ? 'patients' : 'customers'}...`;
+    searchInput.setAttribute('aria-label', `Search ${patientMode ? 'patients' : 'customers'}`);
+  }
+  if (companyFilter) companyFilter.hidden = enabled;
+  if (companyFilterLabel) companyFilterLabel.hidden = enabled;
+  if (companyInputRow) companyInputRow.hidden = enabled;
+  if (patientFields) patientFields.hidden = !enabled;
+  if (appointmentWorkspace) appointmentWorkspace.hidden = !enabled;
+  if (dateOfBirthInput) dateOfBirthInput.max = getLocalDateInputValue();
+  if (summary) summary.hidden = enabled;
+  if (bulkNotifications) bulkNotifications.style.display = enabled ? 'none' : 'flex';
+
+  if (previousClinicMode !== enabled || previousPatientMode !== patientMode) {
+    renderCustomerList();
+  }
 }
 
 function applyWaterRefillingModeUI(enabled = settings?.waterRefillingMode === true) {
@@ -9968,11 +10070,15 @@ function processBill() { // This now opens the payment modal
     const field = document.getElementById(id);
     if (field) field.value = '';
   });
+  updatePharmacyPatientOptions();
+  const patientRecordSelect = document.getElementById('pharmacyPatientRecord');
+  if (patientRecordSelect) patientRecordSelect.value = '';
   const prescriptionDateField = document.getElementById('pharmacyPrescriptionDate');
   if (prescriptionDateField) prescriptionDateField.value = getLocalDateInputValue();
   const savedPrescription = currentOrder.pharmacyPrescription;
   if (savedPrescription) {
     document.getElementById('pharmacyPatientName').value = savedPrescription.patientName || '';
+    if (patientRecordSelect) patientRecordSelect.value = savedPrescription.patientId || '';
     document.getElementById('pharmacyPrescriberName').value = savedPrescription.prescriberName || '';
     document.getElementById('pharmacyPrescriptionDate').value = savedPrescription.date || getLocalDateInputValue();
     document.getElementById('pharmacyPrescriptionReference').value = savedPrescription.reference || '';
@@ -14842,6 +14948,7 @@ function setDashboardHealthMeter(cardId, scoreId, gradeId, score, label) {
 }
 
 function measureDashboardNetworkLatency() {
+  if (window.location.hostname.endsWith('.github.dev')) return;
   if (!navigator.onLine || Date.now() - dashboardNetworkProbeAt < 60000) return;
   dashboardNetworkProbeAt = Date.now();
   const probeId = dashboardNetworkProbeAt;
@@ -15563,12 +15670,21 @@ async function saveSettings() {
   }
 
   const nextServiceMode = Boolean(document.getElementById('serviceMode')?.checked);
-  const nextPharmacyMode = Boolean(document.getElementById('pharmacyMode')?.checked);
+  const nextBusinessMode = normalizeBusinessMode({
+    businessMode: getSelectedBusinessMode()
+  });
+  const nextPharmacyMode = nextBusinessMode === 'pharmacy' || nextBusinessMode === 'pharmacy-clinic';
+  const nextClinicMode = nextBusinessMode === 'clinic' || nextBusinessMode === 'pharmacy-clinic';
   const nextWaterRefillingMode = Boolean(document.getElementById('waterRefillingMode')?.checked);
-  if ((nextServiceMode && nextPharmacyMode) || (nextWaterRefillingMode && (nextServiceMode || nextPharmacyMode))) {
-    alert('Water Refilling Mode and Pharmacy inventory require stock tracking and cannot be combined with the service-only workflow. Select one compatible business mode before saving.');
+  const modeConflict = getBusinessModeConflict({
+    businessMode: nextBusinessMode,
+    serviceMode: nextServiceMode,
+    waterRefillingMode: nextWaterRefillingMode
+  });
+  if (modeConflict) {
+    alert(modeConflict);
     document.getElementById('serviceMode').checked = settings.serviceMode === true;
-    document.getElementById('pharmacyMode').checked = settings.pharmacyMode === true;
+    setSelectedBusinessMode(getActiveBusinessMode());
     document.getElementById('waterRefillingMode').checked = settings.waterRefillingMode === true;
     return;
   }
@@ -15605,8 +15721,10 @@ async function saveSettings() {
   }
   const transactionWindow = parseInt(document.getElementById('transactionEditWindowMinutes')?.value, 10);
   settings.transactionEditWindowMinutes = Number.isFinite(transactionWindow) ? Math.max(0, transactionWindow) : 30;
+  settings.businessMode = nextBusinessMode;
   settings.serviceMode = nextServiceMode;
   settings.pharmacyMode = nextPharmacyMode;
+  settings.clinicMode = nextClinicMode;
   settings.waterRefillingMode = nextWaterRefillingMode;
   settings.dashboardCardVisibility = readDashboardCardVisibilitySettings();
   applyDashboardCardVisibility(settings.dashboardCardVisibility);
@@ -15614,8 +15732,10 @@ async function saveSettings() {
   settings.ShopAdminPIN = pin;
   settings = touchSettingsRecord({
     ...settings,
+    businessMode: settings.businessMode,
     serviceMode: settings.serviceMode,
     pharmacyMode: settings.pharmacyMode,
+    clinicMode: settings.clinicMode,
     waterRefillingMode: settings.waterRefillingMode
   }, 'settings');
 
@@ -15879,10 +15999,9 @@ function showAdminNoticesOverlay(notices = []) {
   setVal('transactionEditWindowMinutes', settings.transactionEditWindowMinutes ?? 30);
   setVal('ShopAdminPIN', settings.ShopAdminPIN || "");
   setVal('confirmShopAdminPIN', settings.ShopAdminPIN || "");
+  setSelectedBusinessMode(getActiveBusinessMode());
   const serviceModeCheckbox = document.getElementById('serviceMode');
   if (serviceModeCheckbox) serviceModeCheckbox.checked = settings.serviceMode === true;
-  const pharmacyModeCheckbox = document.getElementById('pharmacyMode');
-  if (pharmacyModeCheckbox) pharmacyModeCheckbox.checked = settings.pharmacyMode === true;
   const waterModeCheckbox = document.getElementById('waterRefillingMode');
   if (waterModeCheckbox) waterModeCheckbox.checked = settings.waterRefillingMode === true;
   renderDashboardCardSettings();
@@ -15902,6 +16021,7 @@ function showAdminNoticesOverlay(notices = []) {
 
   applyServiceModeUI(settings.serviceMode === true);
   applyPharmacyModeUI(settings.pharmacyMode === true);
+  applyClinicModeUI(settings.clinicMode === true);
   applyWaterRefillingModeUI(settings.waterRefillingMode === true);
   applyDashboardCardVisibility();
   renderCustomerQuickMessageOptions();
@@ -16799,13 +16919,20 @@ async function deleteUnit(index) {
 function toggleAddCustomerForm(show) {
   const formContainer = document.getElementById('addCustomerFormContainer');
   const toggleButton = document.getElementById('addCustomerBtn');
+  const saveButton = document.getElementById('saveCustomerBtn');
   if (show) {
     formContainer.style.display = 'block';
     if (toggleButton) toggleButton.style.display = 'none'; // Hide the 'Add New' button
     document.getElementById('customerNameInput').value = '';
+    document.getElementById('customerEmailInput').value = '';
     document.getElementById('customerWhatsAppInput').value = '';
     document.getElementById('customerCompanyInput').value = '';
     document.getElementById('customerAddressInput').value = '';
+    document.getElementById('patientDateOfBirthInput').value = '';
+    document.getElementById('patientEmergencyContactNameInput').value = '';
+    document.getElementById('patientEmergencyContactPhoneInput').value = '';
+    document.getElementById('customerIndex').value = '';
+    if (saveButton) saveButton.textContent = `💾 Save ${isPatientMode() ? 'Patient' : 'Customer'}`;
   } else {
     formContainer.style.display = 'none';
     if (toggleButton) toggleButton.style.display = 'inline-block'; // Show the 'Add New' button
@@ -16880,17 +17007,18 @@ function renderCustomerList() {
     tr.innerHTML = `<td style="text-align: center;"><input type="checkbox" class="customer-row-select" value="${i}" onchange="document.getElementById('selectAllCustomers').checked = document.querySelectorAll('.customer-row-select:checked').length === document.querySelectorAll('.customer-row-select').length"></td>
                         <td>${i + 1}</td>
                         <td>${escapeHtml(customer.name)}</td>
-                        <td>${escapeHtml(customer.companyName || '')}</td>
-                        <td>${loyaltySummary.tier}</td>
-                        <td class="u-text-right">${loyaltySummary.pointsBalance}</td>
+                        <td class="customer-company-column">${escapeHtml(customer.companyName || '')}</td>
+                        <td class="customer-loyalty-column">${loyaltySummary.tier}</td>
+                        <td class="customer-loyalty-column u-text-right">${loyaltySummary.pointsBalance}</td>
                         <td style="white-space:nowrap;">${whatsappCell}</td>
                         <td style="white-space:nowrap;">${emailCell}</td>
                         <td>${escapeHtml(customer.address || '')}</td>
-                        <td style="white-space:nowrap;">${currencySymbol}${formatCurrency(totalPaid)}</td>
-                        <td>${outstandingText}</td>
+                        <td class="customer-financial-column" style="white-space:nowrap;">${currencySymbol}${formatCurrency(totalPaid)}</td>
+                        <td class="customer-financial-column">${outstandingText}</td>
                         <td style="text-align: right; white-space: nowrap;">
                           ${sendStatusAction}
                           ${whatsappAction}
+                          ${isPatientMode() ? `<button class="icon-btn" title="Print patient summary" onclick="printPatientSummary(${i}); event.stopPropagation();">🖨️</button>` : ''}
                           <button class="icon-btn" title="Edit Customer" onclick="editCustomer(${i}); event.stopPropagation();"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16"><path d="M12.146.146a.5.5 0 0 1 .708 0l3 3a.5.5 0 0 1 0 .708l-10 10a.5.5 0 0 1-.168.11l-5 2a.5.5 0 0 1-.65-.65l2-5a.5.5 0 0 1 .11-.168l10-10zM11.207 2.5 13.5 4.793 14.793 3.5 12.5 1.207 11.207 2.5zm1.586 3L10.5 3.207 4 9.707V12h2.293l6.5-6.5-.207-.207z"/></svg></button>
                           <button class="icon-btn" title="Delete Customer" onclick="deleteCustomer(${i}); event.stopPropagation();"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="#dc3545" viewBox="0 0 16 16"><path d="M5.5 5.5A.5.5 0 0 1 6 6v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5zm2.5 0a.5.5 0 0 1 .5.5v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5zm3 .5a.5.5 0 0 0-1 0v6a.5.5 0 0 0 1 0V6z"/><path fill-rule="evenodd" d="M14.5 3a1 1 0 0 1-1 1H13v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4h-.5a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1H6a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1h3.5a1 1 0 0 1 1 1v1zM4.118 4 4 4.059V13a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V4.059L11.882 4H4.118zM2.5 3V2h11v1h-11z"/></svg></button>
                         </td>`;
@@ -16900,7 +17028,204 @@ function renderCustomerList() {
   renderCustomerCompanyFilter();
   renderCustomerCompanySummary();
   populateCustomerDropdowns();
+  renderClinicAppointments();
   renderInvoices();
+}
+
+function renderClinicAppointments() {
+  const patientSelect = document.getElementById('clinicAppointmentPatient');
+  const tbody = document.getElementById('clinicAppointmentListBody');
+  if (!patientSelect || !tbody) return;
+
+  const selectedPatientId = patientSelect.value;
+  const patientsWithIds = customers
+    .map((patient, patientIndex) => ({
+      patient,
+      patientIndex,
+      patientId: String(getEnterpriseRecordId(patient) || '')
+    }))
+    .filter(entry => entry.patientId);
+
+  patientSelect.replaceChildren(new Option('Select a patient...', ''));
+  patientsWithIds.forEach(({ patient, patientId }) => {
+    patientSelect.add(new Option(patient.name || 'Patient', patientId));
+  });
+  if (patientsWithIds.some(entry => entry.patientId === selectedPatientId)) {
+    patientSelect.value = selectedPatientId;
+  }
+
+  const scheduleButton = document.getElementById('scheduleClinicAppointmentButton');
+  if (scheduleButton) scheduleButton.disabled = patientsWithIds.length === 0;
+
+  const appointments = patientsWithIds.flatMap(({ patient, patientIndex }) => (
+    (Array.isArray(patient.clinicAppointments) ? patient.clinicAppointments : [])
+      .map((appointment, appointmentIndex) => ({ patient, patientIndex, appointment, appointmentIndex }))
+      .filter(entry => entry.appointment && entry.appointment.dateTime)
+  )).sort((a, b) => new Date(a.appointment.dateTime) - new Date(b.appointment.dateTime));
+
+  tbody.innerHTML = appointments.length
+    ? appointments.map(({ patient, patientIndex, appointment, appointmentIndex }) => {
+      const status = ['scheduled', 'checked_in', 'completed', 'cancelled'].includes(appointment.status)
+        ? appointment.status
+        : 'unknown';
+      const statusLabel = {
+        scheduled: 'Scheduled',
+        checked_in: 'Checked in',
+        completed: 'Completed',
+        cancelled: 'Cancelled'
+      }[status] || 'Unknown status';
+      const appointmentDate = new Date(appointment.dateTime);
+      const dateLabel = Number.isNaN(appointmentDate.getTime())
+        ? 'Invalid date'
+        : appointmentDate.toLocaleString();
+      const actions = status === 'scheduled'
+        ? `<button class="btn btn-secondary" type="button" onclick="updateClinicAppointmentStatus(${patientIndex}, ${appointmentIndex}, 'checked_in')">Check in</button>
+           <button class="btn btn-secondary" type="button" onclick="updateClinicAppointmentStatus(${patientIndex}, ${appointmentIndex}, 'cancelled')">Cancel</button>`
+        : status === 'checked_in'
+          ? `<button class="btn btn-secondary" type="button" onclick="updateClinicAppointmentStatus(${patientIndex}, ${appointmentIndex}, 'completed')">Complete</button>
+             <button class="btn btn-secondary" type="button" onclick="updateClinicAppointmentStatus(${patientIndex}, ${appointmentIndex}, 'cancelled')">Cancel</button>`
+          : '';
+      return `<tr>
+        <td>${escapeHtml(dateLabel)}</td>
+        <td>${escapeHtml(patient.name || 'Patient')}</td>
+        <td>${escapeHtml(appointment.providerName || '')}</td>
+        <td>${escapeHtml(statusLabel)}</td>
+        <td>${actions || '—'}</td>
+      </tr>`;
+    }).join('')
+    : '<tr><td colspan="5" class="u-text-muted">No appointments recorded.</td></tr>';
+}
+
+function scheduleClinicAppointment() {
+  if (settings?.clinicMode !== true) return showAppAlert('Enable Clinic mode to schedule appointments.', 'Clinic Mode Required');
+  if (!requireActionPermission('customers.edit', 'patient appointments')) return;
+
+  const patientId = document.getElementById('clinicAppointmentPatient')?.value || '';
+  const dateTimeValue = document.getElementById('clinicAppointmentDateTime')?.value || '';
+  const providerName = document.getElementById('clinicAppointmentProvider')?.value.trim() || '';
+  const appointmentDate = new Date(dateTimeValue);
+  if (!patientId) return showAppAlert('Select a patient before scheduling.', 'Patient Required');
+  if (!dateTimeValue || Number.isNaN(appointmentDate.getTime())) {
+    return showAppAlert('Enter a valid appointment date and time.', 'Appointment Time Required');
+  }
+
+  const patientIndex = customers.findIndex(patient => String(getEnterpriseRecordId(patient) || '') === patientId);
+  const patient = customers[patientIndex];
+  if (!patient) return showAppAlert('The selected patient is no longer available.', 'Patient Not Found');
+
+  let appointment;
+  try {
+    appointment = createClinicAppointment({
+      id: createEntityId('clinicAppointment', { patientId, dateTime: appointmentDate.toISOString() }),
+      patientId,
+      dateTime: appointmentDate.toISOString(),
+      providerName
+    });
+  } catch (error) {
+    return showAppAlert(error.message, 'Invalid Appointment');
+  }
+  const updatedPatient = enrichEnterpriseRecord('customers', {
+    ...patient,
+    clinicAppointments: [...(Array.isArray(patient.clinicAppointments) ? patient.clinicAppointments : []), appointment]
+  }, patient);
+  customers[patientIndex] = updatedPatient;
+  enqueueEnterpriseRecordChange('customers', updatedPatient, 'upsert').catch(console.warn);
+  saveData();
+  appendAuditEvent('clinic_appointment_scheduled', {
+    patientId,
+    appointmentId: appointment.id
+  });
+  auditMutation('clinic_appointment_scheduled', 'customers', {
+    patientId,
+    appointmentId: appointment.id
+  });
+
+  const dateTimeInput = document.getElementById('clinicAppointmentDateTime');
+  const providerInput = document.getElementById('clinicAppointmentProvider');
+  if (dateTimeInput) dateTimeInput.value = '';
+  if (providerInput) providerInput.value = '';
+  renderClinicAppointments();
+}
+
+function updateClinicAppointmentStatus(patientIndex, appointmentIndex, status) {
+  if (settings?.clinicMode !== true) return showAppAlert('Enable Clinic mode to manage appointments.', 'Clinic Mode Required');
+  if (!requireActionPermission('customers.edit', 'patient appointments')) return;
+  const patient = customers[patientIndex];
+  const appointments = Array.isArray(patient?.clinicAppointments) ? patient.clinicAppointments : [];
+  const appointment = appointments[appointmentIndex];
+  let updatedAppointment;
+  try {
+    updatedAppointment = transitionClinicAppointment(appointment, status);
+  } catch (error) {
+    return showAppAlert(error.message, 'Invalid Appointment Update');
+  }
+
+  const updatedAppointments = appointments.map((entry, index) => (
+    index === appointmentIndex
+      ? updatedAppointment
+      : entry
+  ));
+  const updatedPatient = enrichEnterpriseRecord('customers', {
+    ...patient,
+    clinicAppointments: updatedAppointments
+  }, patient);
+  customers[patientIndex] = updatedPatient;
+  enqueueEnterpriseRecordChange('customers', updatedPatient, 'upsert').catch(console.warn);
+  saveData();
+  appendAuditEvent('clinic_appointment_status_updated', {
+    patientId: String(getEnterpriseRecordId(patient) || ''),
+    appointmentId: appointment.id,
+    status
+  });
+  auditMutation('clinic_appointment_status_updated', 'customers', {
+    patientId: String(getEnterpriseRecordId(patient) || ''),
+    appointmentId: appointment.id,
+    status
+  });
+  renderClinicAppointments();
+}
+
+function printPatientSummary(index) {
+  if (!isPatientMode()) return showAppAlert('Patient summaries are available in Pharmacy or Clinic mode.', 'Healthcare Mode Required');
+  if (!requireActionPermission('customers.read', 'patient records')) return;
+  if (!requireActionPermission('printing.use', 'patient summaries')) return;
+  const patient = customers[index];
+  if (!patient) return showAppAlert('The selected patient is no longer available.', 'Patient Not Found');
+  const printArea = document.getElementById('patientPrintArea');
+  if (!printArea) return showAppAlert('The patient summary print area is unavailable.', 'Print Unavailable');
+
+  const profile = patient.patientProfile || {};
+  const clinicDetails = settings?.clinicMode === true
+    ? `<p><strong>Date of birth:</strong> ${escapeHtml(profile.dateOfBirth || 'Not recorded')}</p>
+       <p><strong>Emergency contact:</strong> ${escapeHtml(profile.emergencyContactName || 'Not recorded')}</p>
+       <p><strong>Emergency phone:</strong> ${escapeHtml(profile.emergencyContactPhone || 'Not recorded')}</p>`
+    : '';
+  printArea.innerHTML = `<article class="patient-summary-paper">
+    <h1>${escapeHtml(settings.name || 'Business')}</h1>
+    <p>${escapeHtml(settings.address || '')}</p>
+    <p>${escapeHtml(settings.contact || '')}</p>
+    <hr>
+    <h2>Patient Summary</h2>
+    <p><strong>Name:</strong> ${escapeHtml(patient.name || '')}</p>
+    <p><strong>Phone:</strong> ${escapeHtml(patient.whatsapp || patient.contact || '')}</p>
+    <p><strong>Email:</strong> ${escapeHtml(patient.email || '')}</p>
+    <p><strong>Address:</strong> ${escapeHtml(patient.address || '')}</p>
+    ${clinicDetails}
+    <p class="patient-summary-confidential">Confidential. Share only with the patient or authorized staff.</p>
+  </article>`;
+  appendAuditEvent('patient_summary_printed', {
+    patientId: String(getEnterpriseRecordId(patient) || '')
+  });
+  auditMutation('patient_summary_printed', 'customers', {
+    patientId: String(getEnterpriseRecordId(patient) || '')
+  });
+  printArea.style.display = 'block';
+  try {
+    window.print();
+  } finally {
+    printArea.style.display = 'none';
+    printArea.replaceChildren();
+  }
 }
 
 function renderCustomerCompanyFilter() {
@@ -18875,6 +19200,20 @@ function addCustomer() {
   const existingCustomer = parsedIndex >= 0 ? customers[parsedIndex] : null;
 
   const whatsappInput = document.getElementById('customerWhatsAppInput');
+  const existingPatientProfile = existingCustomer?.patientProfile || {};
+  const dateOfBirth = document.getElementById('patientDateOfBirthInput')?.value || '';
+  if (settings?.clinicMode === true && dateOfBirth && !isValidPatientBirthDate(dateOfBirth)) {
+    return showAppAlert('Enter a valid date of birth that is not in the future.', 'Invalid Date of Birth');
+  }
+  const patientProfile = settings?.clinicMode === true
+    ? {
+      ...existingPatientProfile,
+      dateOfBirth,
+      emergencyContactName: document.getElementById('patientEmergencyContactNameInput')?.value.trim() || '',
+      emergencyContactPhone: document.getElementById('patientEmergencyContactPhoneInput')?.value.trim() || ''
+    }
+    : existingPatientProfile;
+  const recordId = existingCustomer ? String(getEnterpriseRecordId(existingCustomer) || '') : '';
   const customerData = enrichEnterpriseRecord('customers', {
     name: nameInput.value.trim(),
     companyName: document.getElementById('customerCompanyInput')?.value.trim() || '',
@@ -18888,17 +19227,31 @@ function addCustomer() {
     totalPaid: existingCustomer?.totalPaid || 0,
     adjustments: existingCustomer?.adjustments || [],
     loyaltyLedger: existingCustomer?.loyaltyLedger || [],
-    lastTransactionDate: existingCustomer?.lastTransactionDate || new Date().toISOString()
+    lastTransactionDate: existingCustomer?.lastTransactionDate || new Date().toISOString(),
+    ...(settings?.clinicMode === true || existingCustomer?.patientProfile
+      ? { patientProfile }
+      : {}),
+    clinicAppointments: existingCustomer?.clinicAppointments || []
   }, existingCustomer);
 
   if (index !== '') {
     customers[parsedIndex] = customerData;
-    appendAuditEvent('customer_updated', { customerName: customerData.name });
-    auditMutation('customer_edited', 'customers', { customerId: customerData.id || customerData.recordId, customerName: customerData.name });
+    appendAuditEvent(isPatientMode() ? 'patient_updated' : 'customer_updated', isPatientMode()
+      ? { patientId: recordId }
+      : { customerName: customerData.name });
+    auditMutation(isPatientMode() ? 'patient_edited' : 'customer_edited', isPatientMode() ? 'patients' : 'customers', {
+      customerId: customerData.id || customerData.recordId,
+      ...(isPatientMode() ? {} : { customerName: customerData.name })
+    });
   } else {
     customers.push(customerData);
-    appendAuditEvent('customer_created', { customerName: customerData.name });
-    auditMutation('customer_created', 'customers', { customerId: customerData.id || customerData.recordId, customerName: customerData.name });
+    appendAuditEvent(isPatientMode() ? 'patient_created' : 'customer_created', isPatientMode()
+      ? { patientId: String(getEnterpriseRecordId(customerData) || '') }
+      : { customerName: customerData.name });
+    auditMutation(isPatientMode() ? 'patient_created' : 'customer_created', isPatientMode() ? 'patients' : 'customers', {
+      customerId: customerData.id || customerData.recordId,
+      ...(isPatientMode() ? {} : { customerName: customerData.name })
+    });
   }
 
   enqueueEnterpriseRecordChange('customers', customerData, 'upsert').catch(console.warn);
@@ -18914,9 +19267,13 @@ function editCustomer(index) {
   document.getElementById('customerNameInput').value = customer.name;
   document.getElementById('customerEmailInput').value = customer.email || '';
   document.getElementById('customerWhatsAppInput').value = customer.whatsapp || '';
+  document.getElementById('customerCompanyInput').value = customer.companyName || '';
   document.getElementById('customerAddressInput').value = customer.address;
+  document.getElementById('patientDateOfBirthInput').value = customer.patientProfile?.dateOfBirth || '';
+  document.getElementById('patientEmergencyContactNameInput').value = customer.patientProfile?.emergencyContactName || '';
+  document.getElementById('patientEmergencyContactPhoneInput').value = customer.patientProfile?.emergencyContactPhone || '';
   document.getElementById('customerIndex').value = index;
-  document.getElementById('saveCustomerBtn').textContent = 'Update Customer';
+  document.getElementById('saveCustomerBtn').textContent = `💾 Update ${isPatientMode() ? 'Patient' : 'Customer'}`;
 }
 
 async function deleteCustomer(index) {
@@ -18930,6 +19287,10 @@ async function deleteCustomer(index) {
     if (customerIndex < 0) return;
 
     const customerToDelete = customers[customerIndex];
+    if (isPatientMode()) {
+      appendAuditEvent('patient_deleted', { patientId: String(customerId || '') });
+      auditMutation('patient_deleted', 'patients', { patientId: String(customerId || '') });
+    }
     enqueueEnterpriseRecordChange('customers', customerToDelete, 'delete').catch(console.warn);
     customers.splice(customerIndex, 1);
     ['orderCustomerSelect', 'paymentCustomerSelect'].forEach(id => {
@@ -21749,7 +22110,7 @@ function setupRealTimeSync(uid) {
                   }
                   menu = normalizeProductCatalog(updateData.menu || []);
                   activeOrders = updateData.activeOrders;
-                  settings = updateData.settings;
+                  settings = normalizeBusinessModeSettings(normalizeSettings(updateData.settings, defaultSettings));
                   staff = updateData.staff;
                   dishCategories = updateData.dishCategories;
                   customers = mergeEnterpriseRecordsPreservingLocal(customers, updateData.customers, 'customers');
@@ -21914,7 +22275,7 @@ async function loadLocalBusinessDataForUid(uid, options = {}) {
     loadState('waterStationRecords')
   ]);
 
-  settings = normalizeSettings(localData[3], defaultSettings);
+  settings = normalizeBusinessModeSettings(normalizeSettings(localData[3], defaultSettings));
   menu = hydrateEnterpriseRecords('products', localData[0] || []);
   activeOrders = localData[1] || {};
   clearLocalShopCartAfterLoad();
@@ -21956,7 +22317,7 @@ async function loadLocalBusinessDataForUid(uid, options = {}) {
     persistAuditTrail().catch(() => {});
   }
 
-  settings = normalizeSettings(settings, defaultSettings);
+  settings = normalizeBusinessModeSettings(normalizeSettings(settings, defaultSettings));
   applyTheme();
 
   if (options.refresh !== false) {
@@ -22053,7 +22414,7 @@ async function mainInit() {
     });
 
     // Assign local settings immediately so login overlay can use them for branding
-    settings = normalizeSettings(localData[3], defaultSettings);
+    settings = normalizeBusinessModeSettings(normalizeSettings(localData[3], defaultSettings));
     renderOfflineAccessCover();
     resetDashboardCartState();
 
@@ -22096,7 +22457,7 @@ async function mainInit() {
     waterStationRecords = Array.isArray(localData[15]) ? localData[15] : [];
 
     // START UI IMMEDIATELY
-    settings = normalizeSettings(settings, defaultSettings);
+    settings = normalizeBusinessModeSettings(normalizeSettings(settings, defaultSettings));
     applyTheme();
     handleSplashScreen();
     populateCurrencies();
@@ -23708,7 +24069,7 @@ async function restoreData() {
       activeOrders = restoredData.activeOrders || {};
       transactions = restoredTransactions;
       settings = touchSettingsRecord(
-        normalizeSettings(restoredData.settings, defaultSettings),
+        normalizeBusinessModeSettings(normalizeSettings(restoredData.settings, defaultSettings)),
         'settings'
       );
       staff = restoredStaff;
