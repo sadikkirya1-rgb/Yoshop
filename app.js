@@ -27,7 +27,15 @@ import { BUILT_IN_CUSTOMER_QUICK_MESSAGES, resolveCustomerQuickMessage } from '.
 import { buildInvoiceListItems, mergeTransactionsPreservingDuplicates, deduplicateTransactions, getTransactionDuplicateKey, summarizeDebtInvoices, filterInvoiceRowsByStatus, filterInvoiceRowsBySalesBy, filterInvoiceRowsBySearch, calculateTotalExpenses, calculateTotalWastageLoss, calculatePurchaseAmount, summarizePurchaseImpact, calculateDashboardRevenueMetrics, calculateInvoicePaymentSummary, calculateDashboardPaymentMethodTotals, calculateInternalFundsAvailability, reverseLastInvoiceAdjustment, INVOICE_ROWS_PER_PAGE, paginateInvoiceItems, calculateInvoiceItemQuantityDeltas, retainTransactionsOutsideDateRange, getTransactionsForCustomer, calculateCustomerTotalPaid, reconcileCustomerTransactionReferences as reconcileCustomerTransactionRecords, isInvoiceVisibleToStaff, normalizeInvoiceHiddenStaffIds } from './invoice-utils.mjs';
 import { calculateWaterContainerBalances, calculateWaterDailyCloseTotals, calculateWaterSaleTotal, calculateWaterSalesReport, filterWaterStationRecordsByDate, getWaterMaintenanceStatus, getWaterStationInventoryItems, getWaterStationInvoiceDetails, mergeWaterStationRecords, summarizeWaterStation } from './water-station-utils.mjs';
 import { allocatePharmacyBatches, getPharmacyAvailableStock, getPharmacyPrescriptionErrors, receivePharmacyBatch, removePharmacyBatches, restorePharmacyBatchAllocations, sumPharmacyBatchStock } from './pharmacy-utils.mjs';
-import { getBusinessModeConflict, normalizeBusinessMode, normalizeBusinessModeSettings } from './business-mode-utils.mjs';
+import {
+  BUSINESS_PROFILES,
+  getBusinessCapabilities,
+  getBusinessConfigurationConflict,
+  getBusinessModulesForCategory,
+  getDefaultBusinessModules,
+  isBusinessInventoryEnabled,
+  normalizeBusinessModeSettings
+} from './business-mode-utils.mjs';
 import { createClinicAppointment, isValidPatientBirthDate, transitionClinicAppointment } from './clinic-utils.mjs';
 
 // Your web app's Firebase configuration
@@ -3196,19 +3204,98 @@ const defaultSettings = {
 let settings = normalizeBusinessModeSettings(defaultSettings);
 const defaultStaff = [];
 
-function getActiveBusinessMode() {
-  return normalizeBusinessMode(settings);
+function renderBusinessProfileSettings(configuration = settings) {
+  const capabilities = getBusinessCapabilities(configuration);
+  const typeSelect = document.getElementById('businessType');
+  const dispensingTypeSelect = document.getElementById('dispensingType');
+  const dispensingTypeRow = document.getElementById('dispensingTypeRow');
+  const moduleContainer = document.getElementById('businessModuleOptions');
+  const help = document.getElementById('businessProfileHelp');
+  if (!typeSelect || !moduleContainer) return;
+
+  typeSelect.replaceChildren(...BUSINESS_PROFILES.map(profile => {
+    const option = document.createElement('option');
+    option.value = profile.id;
+    option.textContent = profile.label;
+    return option;
+  }));
+  typeSelect.value = capabilities.businessProfile;
+  const isRefillingStation = capabilities.businessProfile === 'refilling-station';
+  if (dispensingTypeRow) {
+    dispensingTypeRow.hidden = !isRefillingStation;
+    dispensingTypeRow.style.display = isRefillingStation ? '' : 'none';
+  }
+  if (dispensingTypeSelect) dispensingTypeSelect.value = capabilities.dispensingType;
+
+  const enabledModules = new Set(capabilities.enabledModules);
+  moduleContainer.replaceChildren(...getBusinessModulesForCategory(
+    capabilities.businessCategory,
+    capabilities.dispensingType
+  ).map(module => {
+    const label = document.createElement('label');
+    label.className = 'business-mode-option';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.value = module.id;
+    checkbox.dataset.businessModule = module.id;
+    checkbox.checked = enabledModules.has(module.id);
+    const copy = document.createElement('span');
+    copy.className = 'business-mode-option-copy';
+    const title = document.createElement('strong');
+    title.textContent = module.label;
+    const description = document.createElement('small');
+    description.textContent = module.description;
+    copy.append(title, description);
+    label.append(checkbox, copy);
+    return label;
+  }));
+
+  if (help) {
+    const profile = BUSINESS_PROFILES.find(item => item.id === capabilities.businessProfile);
+    if (isRefillingStation && capabilities.dispensingType !== 'water') {
+      help.textContent = `General sales and inventory are available for ${capabilities.dispensingType} dispensing. Specialized ${capabilities.dispensingType} workflows are not currently included.`;
+    } else {
+      help.textContent = profile
+        ? `${profile.label} is a starting setup. You can adjust the available workflows above at any time.`
+        : 'Choose the workflows that fit your business.';
+    }
+  }
+  const settingsContent = typeSelect.closest('.settings-content');
+  if (settingsContent?.classList.contains('active')) {
+    settingsContent.style.maxHeight = `${settingsContent.scrollHeight}px`;
+  }
 }
 
-function getSelectedBusinessMode() {
-  return document.querySelector('#businessModeSettings input[name="businessMode"]:checked')?.value || getActiveBusinessMode();
+function readBusinessProfileSettings() {
+  return {
+    businessConfigVersion: 1,
+    businessProfile: document.getElementById('businessType')?.value || 'retail-shop',
+    dispensingType: document.getElementById('dispensingType')?.value || 'water',
+    enabledModules: Array.from(document.querySelectorAll('#businessModuleOptions [data-business-module]:checked'))
+      .map(input => input.dataset.businessModule)
+  };
 }
 
-function setSelectedBusinessMode(mode) {
-  const selectedMode = normalizeBusinessMode({ businessMode: mode });
-  document.querySelectorAll('#businessModeSettings input[name="businessMode"]').forEach(input => {
-    input.checked = input.value === selectedMode;
+function setupBusinessProfileSettings() {
+  const typeSelect = document.getElementById('businessType');
+  const dispensingTypeSelect = document.getElementById('dispensingType');
+  if (!typeSelect) return;
+
+  typeSelect.addEventListener('change', () => {
+    renderBusinessProfileSettings({
+      businessConfigVersion: 1,
+      businessProfile: typeSelect.value,
+      dispensingType: typeSelect.value === 'refilling-station' ? 'water' : dispensingTypeSelect?.value,
+      enabledModules: getDefaultBusinessModules(typeSelect.value)
+    });
   });
+  dispensingTypeSelect?.addEventListener('change', () => {
+    renderBusinessProfileSettings({
+      ...readBusinessProfileSettings(),
+      enabledModules: getDefaultBusinessModules('refilling-station')
+    });
+  });
+  renderBusinessProfileSettings(settings);
 }
 
 function isPatientMode() {
@@ -6680,7 +6767,6 @@ window.downloadCurrentReceiptAsJPG = downloadCurrentReceiptAsJPG;
 window.shareReceipt = shareReceipt;
 window.printReceipt = printReceipt;
 window.directPrint = directPrint;
-window.toggleServiceMode = toggleServiceMode;
 window.closeReceiptModal = closeReceiptModal;
 window.sendCustomerStatusNotification = sendCustomerStatusNotification;
 window.sendSelectedCustomersStatusNotification = sendSelectedCustomersStatusNotification;
@@ -6888,8 +6974,21 @@ function getSectionPermissionKey(tabId = '') {
   return {
     dashboardTab: 'dashboard', menuTab: 'sales', kioskMenuTab: 'kioskmenu', addDishTab: 'products', categoryTab: 'categories',
     unitTab: 'units', staffTab: 'staff', customerTab: 'customers', stockTab: 'inventory', purchaseTab: 'purchases',
-    transactionsTab: 'sales', reportsTab: 'reports', settingsTab: 'settings', invoicesTab: 'invoices', waterStationTab: 'waterstation'
+    supplierTab: 'purchases', wastageLossTab: 'inventory', transactionsTab: 'sales', reportsTab: 'reports',
+    settingsTab: 'settings', invoicesTab: 'invoices', waterStationTab: 'waterstation'
   }[tabId] || '';
+}
+
+function getRequiredBusinessModule(tabId = '') {
+  return {
+    waterStationTab: 'water-refilling',
+    stockTab: 'inventory',
+    wastageLossTab: 'inventory'
+  }[tabId] || '';
+}
+
+function hasBusinessModule(moduleId) {
+  return getBusinessCapabilities(settings).enabledModules.includes(moduleId);
 }
 
 function hasWaterStationSpecificPermissions() {
@@ -6901,8 +7000,10 @@ function canAccessWaterStationWorkspace() {
 }
 
 function canAccessSectionTab(tabId = '') {
-  if (isFullAccessRole()) return true;
+  const requiredModule = getRequiredBusinessModule(tabId);
+  if (requiredModule && !hasBusinessModule(requiredModule)) return false;
   if (tabId === 'waterStationTab') return canAccessWaterStationWorkspace();
+  if (isFullAccessRole()) return true;
   const sectionKey = getSectionPermissionKey(tabId);
   return currentUserPermissions.includes(tabId) || Boolean(sectionKey && (
     canPerformAction(`${sectionKey}.read`) || canPerformAction(`${sectionKey}.write`)
@@ -7351,11 +7452,11 @@ function escapeJsString(str) {
 }
 
 function isStockTrackingEnabled() {
-  return settings?.serviceMode !== true;
+  return isBusinessInventoryEnabled(settings);
 }
 
 function isPharmacyMedicine(item) {
-  return settings?.pharmacyMode === true && settings?.serviceMode !== true && item?.isMedicine === true;
+  return settings?.pharmacyMode === true && isStockTrackingEnabled() && item?.isMedicine === true;
 }
 
 function getPharmacyProductKey(product) {
@@ -7539,34 +7640,8 @@ function toggleDraftPaymentFields() {
   updatePaymentTotals();
 }
 
-function toggleServiceMode() {
-  const serviceModeCheckbox = document.getElementById('serviceMode');
-  if (!serviceModeCheckbox) return;
-  if (serviceModeCheckbox.checked && settings?.waterRefillingMode === true) {
-    serviceModeCheckbox.checked = false;
-    showAppAlert('Turn off Water Refilling Mode before enabling the service-only workflow.', 'Incompatible Business Settings');
-    return;
-  }
-  if (serviceModeCheckbox.checked && settings?.pharmacyMode === true) {
-    serviceModeCheckbox.checked = false;
-    showAppAlert('Turn off Pharmacy inventory before enabling the service-only workflow. Pharmacy dispensing requires inventory tracking.', 'Incompatible Business Settings');
-    return;
-  }
-  settings.serviceMode = serviceModeCheckbox.checked;
-  settings = touchSettingsRecord({ ...settings, serviceMode: settings.serviceMode }, 'settings');
-  saveData();
-  enqueueSettingsSync(settings).catch(console.warn);
-  applyServiceModeUI(settings.serviceMode === true);
-  applyPharmacyModeUI(settings.pharmacyMode === true);
-  renderMenu();
-  renderTransactions();
-  renderStockListTable();
-  renderCustomerList();
-  renderInvoices();
-}
-
 function applyPharmacyModeUI(enabled = settings?.pharmacyMode === true) {
-  enabled = enabled && settings?.serviceMode !== true && settings?.waterRefillingMode !== true;
+  enabled = enabled && isStockTrackingEnabled() && settings?.waterRefillingMode !== true;
   document.body.classList.toggle('pharmacy-mode', enabled);
   const banner = document.getElementById('pharmacyModeBanner');
   if (banner) banner.style.display = enabled ? 'block' : 'none';
@@ -7630,8 +7705,6 @@ function applyClinicModeUI(enabled = settings?.clinicMode === true) {
 
 function applyWaterRefillingModeUI(enabled = settings?.waterRefillingMode === true) {
   document.body.classList.toggle('water-refilling-mode', enabled);
-  const checkbox = document.getElementById('waterRefillingMode');
-  if (checkbox) checkbox.checked = enabled;
   const notice = document.getElementById('waterStationModeNotice');
   if (notice) notice.hidden = enabled;
   const workspace = document.getElementById('waterStationWorkspace');
@@ -7639,6 +7712,11 @@ function applyWaterRefillingModeUI(enabled = settings?.waterRefillingMode === tr
   const saleFields = document.getElementById('waterSaleFields');
   if (saleFields) saleFields.style.display = enabled ? 'block' : 'none';
   if (enabled) renderWaterStationPanel();
+}
+
+function applyBusinessCapabilityUI() {
+  const recipeBuilder = document.getElementById('recipeBuilder');
+  if (recipeBuilder) recipeBuilder.hidden = !hasBusinessModule('restaurant');
 }
 
 function canWriteWaterStationRecords(action) {
@@ -15669,23 +15747,10 @@ async function saveSettings() {
     return alert("ShopAdmin PINs do not match. Please verify and try again.");
   }
 
-  const nextServiceMode = Boolean(document.getElementById('serviceMode')?.checked);
-  const nextBusinessMode = normalizeBusinessMode({
-    businessMode: getSelectedBusinessMode()
-  });
-  const nextPharmacyMode = nextBusinessMode === 'pharmacy' || nextBusinessMode === 'pharmacy-clinic';
-  const nextClinicMode = nextBusinessMode === 'clinic' || nextBusinessMode === 'pharmacy-clinic';
-  const nextWaterRefillingMode = Boolean(document.getElementById('waterRefillingMode')?.checked);
-  const modeConflict = getBusinessModeConflict({
-    businessMode: nextBusinessMode,
-    serviceMode: nextServiceMode,
-    waterRefillingMode: nextWaterRefillingMode
-  });
+  const nextBusinessConfiguration = readBusinessProfileSettings();
+  const modeConflict = getBusinessConfigurationConflict(nextBusinessConfiguration);
   if (modeConflict) {
     alert(modeConflict);
-    document.getElementById('serviceMode').checked = settings.serviceMode === true;
-    setSelectedBusinessMode(getActiveBusinessMode());
-    document.getElementById('waterRefillingMode').checked = settings.waterRefillingMode === true;
     return;
   }
 
@@ -15721,23 +15786,12 @@ async function saveSettings() {
   }
   const transactionWindow = parseInt(document.getElementById('transactionEditWindowMinutes')?.value, 10);
   settings.transactionEditWindowMinutes = Number.isFinite(transactionWindow) ? Math.max(0, transactionWindow) : 30;
-  settings.businessMode = nextBusinessMode;
-  settings.serviceMode = nextServiceMode;
-  settings.pharmacyMode = nextPharmacyMode;
-  settings.clinicMode = nextClinicMode;
-  settings.waterRefillingMode = nextWaterRefillingMode;
+  settings = normalizeBusinessModeSettings({ ...settings, ...nextBusinessConfiguration });
   settings.dashboardCardVisibility = readDashboardCardVisibilitySettings();
   applyDashboardCardVisibility(settings.dashboardCardVisibility);
   settings.promoMessage = document.getElementById('promoMessage').value.trim();
   settings.ShopAdminPIN = pin;
-  settings = touchSettingsRecord({
-    ...settings,
-    businessMode: settings.businessMode,
-    serviceMode: settings.serviceMode,
-    pharmacyMode: settings.pharmacyMode,
-    clinicMode: settings.clinicMode,
-    waterRefillingMode: settings.waterRefillingMode
-  }, 'settings');
+  settings = touchSettingsRecord(settings, 'settings');
 
   const logoField = document.getElementById('companyLogo');
   const logoFile = logoField && logoField.files[0];
@@ -15999,11 +16053,7 @@ function showAdminNoticesOverlay(notices = []) {
   setVal('transactionEditWindowMinutes', settings.transactionEditWindowMinutes ?? 30);
   setVal('ShopAdminPIN', settings.ShopAdminPIN || "");
   setVal('confirmShopAdminPIN', settings.ShopAdminPIN || "");
-  setSelectedBusinessMode(getActiveBusinessMode());
-  const serviceModeCheckbox = document.getElementById('serviceMode');
-  if (serviceModeCheckbox) serviceModeCheckbox.checked = settings.serviceMode === true;
-  const waterModeCheckbox = document.getElementById('waterRefillingMode');
-  if (waterModeCheckbox) waterModeCheckbox.checked = settings.waterRefillingMode === true;
+  renderBusinessProfileSettings(settings);
   renderDashboardCardSettings();
 
   const logoPreview = document.getElementById('logoPreview');
@@ -16023,10 +16073,12 @@ function showAdminNoticesOverlay(notices = []) {
   applyPharmacyModeUI(settings.pharmacyMode === true);
   applyClinicModeUI(settings.clinicMode === true);
   applyWaterRefillingModeUI(settings.waterRefillingMode === true);
+  applyBusinessCapabilityUI();
   applyDashboardCardVisibility();
   renderCustomerQuickMessageOptions();
   renderCustomerQuickMessageManager();
   checkNotificationStatus();
+  applyRolePermissions();
 }
 
 function getDashboardCards() {
@@ -16034,10 +16086,13 @@ function getDashboardCards() {
 }
 
 function readDashboardCardVisibilitySettings() {
-  return Object.fromEntries(
-    Array.from(document.querySelectorAll('[data-dashboard-card-setting]'))
-      .map(input => [input.dataset.dashboardCardSetting, input.checked])
-  );
+  return {
+    ...(settings.dashboardCardVisibility || {}),
+    ...Object.fromEntries(
+      Array.from(document.querySelectorAll('[data-dashboard-card-setting]'))
+        .map(input => [input.dataset.dashboardCardSetting, input.checked])
+    )
+  };
 }
 
 function renderDashboardCardSettings() {
@@ -16046,7 +16101,9 @@ function renderDashboardCardSettings() {
 
   const visibility = settings.dashboardCardVisibility || {};
   container.replaceChildren();
-  getDashboardCards().forEach(card => {
+  getDashboardCards().filter(card => (
+    !card.dataset.businessModule || hasBusinessModule(card.dataset.businessModule)
+  )).forEach(card => {
     const key = card.dataset.dashboardCardKey;
     const title = card.querySelector('h4')?.textContent?.trim() || key;
     const label = document.createElement('label');
@@ -16087,7 +16144,8 @@ function toggleAllDashboardCards(showAll) {
 
 function applyDashboardCardVisibility(visibility = settings.dashboardCardVisibility || {}) {
   getDashboardCards().forEach(card => {
-    card.style.display = visibility[card.dataset.dashboardCardKey] === false ? 'none' : '';
+    const moduleAvailable = !card.dataset.businessModule || hasBusinessModule(card.dataset.businessModule);
+    card.style.display = !moduleAvailable || visibility[card.dataset.dashboardCardKey] === false ? 'none' : '';
   });
 }
 
@@ -16095,6 +16153,7 @@ function applyServiceModeUI(enabled) {
   document.body.classList.toggle('service-mode', enabled);
   const banner = document.getElementById('serviceModeBanner');
   if (banner) banner.style.display = enabled ? 'block' : 'none';
+  const inventoryEnabled = isStockTrackingEnabled();
 
   const stockElements = [
     document.getElementById('lowStockThreshold'),
@@ -16106,10 +16165,10 @@ function applyServiceModeUI(enabled) {
 
   stockElements.forEach(el => {
     if (!el) return;
-    el.style.display = enabled ? 'none' : '';
+    el.style.display = inventoryEnabled ? '' : 'none';
   });
 
-  if (enabled) {
+  if (!inventoryEnabled) {
     [
       document.getElementById('stockAdjustmentFormContainer'),
       document.getElementById('newStockItemFormContainer')
@@ -16119,13 +16178,11 @@ function applyServiceModeUI(enabled) {
   }
 
   const stockTabButton = document.querySelector('nav button[onclick*="stockTab"]');
-  if (stockTabButton) {
-    stockTabButton.style.display = enabled ? 'none' : '';
-  }
+  if (stockTabButton && !inventoryEnabled) stockTabButton.style.display = 'none';
 
   const stockTabSection = document.getElementById('stockTab');
   if (stockTabSection) {
-    stockTabSection.style.display = enabled ? 'none' : stockTabSection.classList.contains('active') ? 'block' : 'none';
+    stockTabSection.style.display = inventoryEnabled && stockTabSection.classList.contains('active') ? 'block' : 'none';
   }
 
   const serviceFields = document.getElementById('serviceOrderFields');
@@ -22754,6 +22811,7 @@ async function mainInit() {
     populateUnitDropdown();
     populateCategoryFilter();
     setupSettingsAccordion();
+    setupBusinessProfileSettings();
     updatePrinterStatus(false);
 
     // Wire up Product Form Automation (Price auto-fill and Barcode generation)
@@ -23204,7 +23262,7 @@ function applyRolePermissions() {
     normalizedPermissions,
     activeTab?.id || '',
     isMonitoringMode,
-    settings?.waterRefillingMode === true,
+    settings?.enabledModules || [],
     nav.querySelectorAll('button').length
   ]);
   if (permissionStateKey === rolePermissionCacheKey) {
@@ -23261,6 +23319,12 @@ function applyRolePermissions() {
     }
   });
 
+  nav.querySelectorAll('button[data-business-module]').forEach(button => {
+    button.style.display = hasBusinessModule(button.dataset.businessModule)
+      ? button.style.display || ''
+      : 'none';
+  });
+
   applyActionPermissionVisibility(
     Array.from(document.querySelectorAll('section')),
     normalizedPermissions,
@@ -23276,13 +23340,14 @@ function applyRolePermissions() {
   if (isAppAdmin && !isMonitoringMode && activeTab && activeTab.id !== 'appAdminTab') {
     const adminBtn = document.getElementById('nav-app-admin-btn');
     if (adminBtn) showTab('appAdminTab', adminBtn);
-  } else if (!isShopAdmin && !isAppAdmin && activeTab
-    && !canAccessSectionTab(activeTab.id)) {
-    const targetTab = getFirstAllowedTab(currentUserRole, normalizedPermissions, 'menuTab');
-    if (targetTab) {
-      const targetBtn = nav.querySelector(`button[onclick*="${targetTab}"]`);
-      if (targetBtn) showTab(targetTab, targetBtn);
-    }
+  } else if (activeTab && activeTab.id !== 'appAdminTab' && !canAccessSectionTab(activeTab.id)) {
+    const targetButton = Array.from(nav.querySelectorAll('button')).find(button => {
+      if (button.style.display === 'none') return false;
+      const tabId = button.getAttribute('onclick')?.match(/showTab\('([^']+)'/)?.[1];
+      return tabId && canAccessSectionTab(tabId);
+    });
+    const targetTab = targetButton?.getAttribute('onclick')?.match(/showTab\('([^']+)'/)?.[1];
+    if (targetButton && targetTab) showTab(targetTab, targetButton);
   }
   const waterStationButton = document.getElementById('nav-water-station-btn');
   if (waterStationButton && settings?.waterRefillingMode !== true) {

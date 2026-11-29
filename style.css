@@ -3626,6 +3626,13 @@ body.dark-mode tr.u-cursor-pointer:hover {
   margin: 0 0 12px;
 }
 
+#businessModeSettings .business-mode-header-save {
+  flex: 0 0 auto;
+  margin: 0 8px;
+  padding: 6px 9px;
+  white-space: nowrap;
+}
+
 .business-mode-option {
   display: flex;
   align-items: flex-start;
@@ -3649,7 +3656,7 @@ body.dark-mode tr.u-cursor-pointer:hover {
   outline-offset: 2px;
 }
 
-.business-mode-option input[type="radio"] {
+.business-mode-option input[type="checkbox"] {
   flex: 0 0 auto;
   margin: 3px 0 0;
 }

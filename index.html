@@ -635,11 +635,11 @@
       <button onclick="showTab('staffTab', this)"><span>👥</span><span>Staff</span></button>
       <button onclick="showTab('customerTab', this)"><span>👤</span><span>Customers</span></button>
       <button onclick="showTab('invoicesTab', this)"><span>📄</span><span>Invoices</span></button>
-      <button id="nav-water-station-btn" onclick="showTab('waterStationTab', this)"><span>💧</span><span>Water Station</span></button>
-      <button onclick="showTab('stockTab', this)"><span>📦</span><span>Stock</span></button>
-      <button onclick="showTab('purchaseTab', this)"><span>🛒</span><span>Purchase</span></button>
+      <button id="nav-water-station-btn" data-business-module="water-refilling" onclick="showTab('waterStationTab', this)"><span>💧</span><span>Water Station</span></button>
+      <button data-business-module="inventory" onclick="showTab('stockTab', this)"><span>📦</span><span>Stock</span></button>
+      <button onclick="showTab('purchaseTab', this)"><span>🛒</span><span>Purchase / Expense</span></button>
       <button onclick="showTab('supplierTab', this)"><span>🏭</span><span>Supplier</span></button>
-      <button onclick="showTab('wastageLossTab', this)"><span>♻️</span><span>Waste/Loss</span></button>
+      <button data-business-module="inventory" onclick="showTab('wastageLossTab', this)"><span>♻️</span><span>Waste/Loss</span></button>
       <button onclick="showTab('transactionsTab', this)"><span>🧾</span><span>Sales</span></button>
       <button onclick="showTab('reportsTab', this)"><span>📈</span><span>Reports</span></button>
       <button onclick="showTab('settingsTab', this)"><span>⚙️</span><span>Settings</span></button>
@@ -1617,7 +1617,7 @@
             <h4>Service Expense</h4>
             <p><span class="currency-symbol">$</span><span id="totalServiceExpense">0.00</span></p>
           </div>
-          <div class="dashboard-card" data-dashboard-card-key="wastageLoss">
+          <div class="dashboard-card" data-dashboard-card-key="wastageLoss" data-business-module="inventory">
             <span class="dashboard-card-icon" aria-hidden="true">⚠️</span>
             <h4>Wastage/Loss</h4>
             <p><span class="currency-symbol">$</span><span id="totalWastageLoss">0.00</span></p>
@@ -1651,12 +1651,12 @@
             <h4>Categories</h4>
             <p id="uniqueCategoriesCount">0</p>
           </div>
-          <div class="dashboard-card" data-dashboard-card-key="stockQty" style="border-bottom:4px solid #20c997;">
+          <div class="dashboard-card" data-dashboard-card-key="stockQty" data-business-module="inventory" style="border-bottom:4px solid #20c997;">
             <span class="dashboard-card-icon" aria-hidden="true">📦</span>
             <h4>Total Stock Qty</h4>
             <p id="totalStockQty">0</p>
           </div>
-          <div class="dashboard-card" data-dashboard-card-key="stock">
+          <div class="dashboard-card" data-dashboard-card-key="stock" data-business-module="inventory">
             <span class="dashboard-card-icon" aria-hidden="true">🏪</span>
             <h4>Stock Value</h4>
             <p><span class="currency-symbol">$</span><span id="stockValue">0.00</span></p>
@@ -2366,50 +2366,32 @@
         </div>
 
         <div class="settings-group" id="businessModeSettings">
-          <h4 class="settings-header">Business Mode</h4>
+          <h4 class="settings-header">
+            <span>Business Type &amp; Workflows</span>
+            <button id="businessModeSaveButton" class="btn business-mode-header-save" type="button">Save Settings</button>
+          </h4>
           <div class="settings-content">
             <h4>Business type</h4>
-            <p class="u-fs-08 u-text-muted">Choose one business type:</p>
-            <div class="business-mode-options" role="radiogroup" aria-label="Choose business type">
-              <label class="business-mode-option">
-                <input type="radio" name="businessMode" value="shop" checked>
-                <span class="business-mode-option-copy"><strong>General Shop</strong><small>Standard stock-tracked retail workflow.</small></span>
-              </label>
-              <label class="business-mode-option">
-                <input type="radio" name="businessMode" value="pharmacy">
-                <span class="business-mode-option-copy"><strong>Pharmacy</strong><small>Medicine inventory, batches, expiry tracking, and prescriptions.</small></span>
-              </label>
-              <label class="business-mode-option">
-                <input type="radio" name="businessMode" value="clinic">
-                <span class="business-mode-option-copy"><strong>Clinic</strong><small>Patient registration and basic appointment scheduling.</small></span>
-              </label>
-              <label class="business-mode-option">
-                <input type="radio" name="businessMode" value="pharmacy-clinic">
-                <span class="business-mode-option-copy"><strong>Pharmacy + Clinic</strong><small>Combined pharmacy and outpatient clinic workflows.</small></span>
-              </label>
-            </div>
-            <small class="u-fs-08 u-text-muted">Pharmacy includes medicine inventory, batch expiry tracking, and ordinary prescription capture. Clinic adds patient registration and basic appointment scheduling. This is not a full electronic health-record or hospital system.</small>
-            <small class="u-fs-08 u-text-muted">Pharmacy inventory requires stock tracking and cannot be combined with the service-only workflow. Controlled-medicine and local regulatory workflows are not included; confirm requirements with the relevant authorities.</small>
-            <small class="u-fs-08 u-text-muted">Patient details use existing customer records and permissions. Review local privacy requirements before storing real patient information.</small>
-            <h4>Additional workflows</h4>
+            <p class="u-fs-08 u-text-muted">Choose the closest match. This sets sensible defaults; you can enable additional workflows below without changing existing records.</p>
             <div class="input-row">
-              <label for="waterRefillingMode">Water refilling station:</label>
-              <label style="display:flex; align-items:center; gap:8px; margin:0;">
-                <input type="checkbox" id="waterRefillingMode">
-                <span>Enable the water station workspace, container ledger, deliveries, and quality/production logs</span>
-              </label>
+              <label for="businessType">Business type:</label>
+              <select id="businessType"></select>
             </div>
-            <small class="u-fs-08 u-text-muted">Water Refilling Mode keeps the normal Shop checkout, customers, purchases, stock, and reports, and adds station-specific records. Save Settings to apply on this shop’s devices.</small>
-            <small class="u-fs-08 u-text-muted">Water Station mode includes basic production volume and quality logs. These are operational records, not water certification or a replacement for required testing.</small>
-            <div class="input-row">
-              <label for="serviceMode">Service-only workflow:</label>
-              <label style="display:flex; align-items:center; gap:8px; margin:0;">
-                <input type="checkbox" id="serviceMode" onchange="toggleServiceMode()">
-                <span>Use service workflow states and turn off stock tracking</span>
-              </label>
+            <div class="input-row" id="dispensingTypeRow" hidden>
+              <label for="dispensingType">What do you dispense?</label>
+              <select id="dispensingType">
+                <option value="water">Water</option>
+                <option value="fuel">Fuel</option>
+                <option value="milk">Milk</option>
+                <option value="other">Other</option>
+              </select>
             </div>
-            <small class="u-fs-08 u-text-muted">Leave this off to use the standard stock-tracked product sales workflow.</small>
-            <button class="btn" onclick="saveSettings()">Save Settings</button>
+            <h4>Workflows &amp; capabilities</h4>
+            <p class="u-fs-08 u-text-muted">Add or remove workflows to fit your operation. Inventory is optional for service businesses. Retail needs products and stock—not ingredients; recipes and components are optional for restaurants or businesses that prepare or assemble products.</p>
+            <div id="businessModuleOptions" class="business-mode-options" aria-live="polite"></div>
+            <small id="businessProfileHelp" class="u-fs-08 u-text-muted"></small>
+            <small class="u-fs-08 u-text-muted">Pharmacy includes medicine batches, expiry tracking, and prescription capture. Clinic includes patient registration and basic appointments; it is not a full electronic health-record or hospital system. Review local privacy and regulatory requirements before storing real patient information.</small>
+            <small class="u-fs-08 u-text-muted">Refilling businesses can use general sales and inventory for water, fuel, milk, or other products. Water station operations add container tracking and basic production/quality logs; specialized fuel-pump, tank, milk-batch, and cold-chain workflows are not included. Water logs are not certification or a replacement for required testing.</small>
           </div>
         </div>
 

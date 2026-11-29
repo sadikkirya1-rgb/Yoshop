@@ -2,8 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
+  BUSINESS_CATEGORIES,
+  BUSINESS_MODULES,
+  BUSINESS_PROFILES,
+  getBusinessCapabilities,
+  getBusinessConfigurationConflict,
+  getDefaultBusinessModules,
+  getBusinessModulesForCategory,
   getBusinessModeConflict,
   getBusinessModeFlags,
+  getBusinessProfilesForCategory,
+  isBusinessInventoryEnabled,
   normalizeBusinessMode,
   normalizeBusinessModeSettings
 } from '../business-mode-utils.mjs';
@@ -12,11 +21,24 @@ test('business mode migration preserves existing pharmacy settings and defaults 
   assert.equal(normalizeBusinessMode({ pharmacyMode: true }), 'pharmacy');
   assert.equal(normalizeBusinessMode({ businessMode: 'shop', pharmacyMode: true }), 'pharmacy');
   assert.equal(normalizeBusinessMode({}), 'shop');
-  assert.deepEqual(normalizeBusinessModeSettings({ pharmacyMode: true }), {
-    pharmacyMode: true,
-    businessMode: 'pharmacy',
-    clinicMode: false
-  });
+  const migratedSettings = normalizeBusinessModeSettings({ pharmacyMode: true });
+  assert.equal(migratedSettings.businessCategory, 'healthcare-pharmacy');
+  assert.equal(migratedSettings.businessProfile, 'healthcare');
+  assert.deepEqual(migratedSettings.enabledModules, ['inventory', 'pharmacy']);
+  assert.equal(migratedSettings.businessMode, 'pharmacy');
+  assert.equal(migratedSettings.pharmacyMode, true);
+  assert.equal(migratedSettings.inventoryEnabled, true);
+});
+
+test('legacy service mode migrates to service capability with optional inventory disabled', () => {
+  const migratedSettings = normalizeBusinessModeSettings({ serviceMode: true });
+
+  assert.equal(migratedSettings.businessCategory, 'services-repair');
+  assert.equal(migratedSettings.businessProfile, 'service-business');
+  assert.deepEqual(migratedSettings.enabledModules, ['service-workflow']);
+  assert.equal(migratedSettings.serviceMode, true);
+  assert.equal(migratedSettings.inventoryEnabled, false);
+  assert.deepEqual(normalizeBusinessModeSettings(migratedSettings).enabledModules, ['service-workflow']);
 });
 
 test('mode flags support clinic, pharmacy, and combined operations', () => {
@@ -38,7 +60,93 @@ test('incompatible inventory and service workflows are rejected without blocking
   assert.equal(getBusinessModeConflict({ businessMode: 'clinic', serviceMode: true }), '');
 });
 
-test('business mode controls have their own settings accordion outside Business Details', () => {
+test('business types use internal categories and expose only supported profiles', () => {
+  assert.deepEqual(BUSINESS_CATEGORIES.map(category => category.id), [
+    'retail-wholesale',
+    'food-hospitality',
+    'services-repair',
+    'healthcare-pharmacy',
+    'refilling-dispensing',
+    'other'
+  ]);
+  assert.equal(
+    BUSINESS_CATEGORIES.find(category => category.id === 'healthcare-pharmacy')?.label,
+    'Healthcare'
+  );
+  assert.deepEqual(getBusinessProfilesForCategory('healthcare-pharmacy').map(profile => profile.id), [
+    'healthcare'
+  ]);
+  assert.deepEqual(getBusinessProfilesForCategory('refilling-dispensing').map(profile => profile.id), [
+    'refilling-station'
+  ]);
+  assert.equal(BUSINESS_PROFILES.some(profile => ['pharmacy', 'clinic', 'pharmacy-clinic'].includes(profile.id)), false);
+  assert.deepEqual(getDefaultBusinessModules('retail-shop'), ['inventory']);
+  assert.deepEqual(getDefaultBusinessModules('restaurant'), ['restaurant', 'inventory']);
+  assert.ok(getBusinessModulesForCategory('retail-wholesale').some(module => module.id === 'restaurant'));
+  assert.deepEqual(getBusinessModulesForCategory('services-repair').map(module => module.id), [
+    'service-workflow',
+    'inventory'
+  ]);
+  assert.deepEqual(getBusinessModulesForCategory('refilling-dispensing', 'fuel').map(module => module.id), [
+    'inventory'
+  ]);
+});
+
+test('legacy combined profiles migrate to one business type with both workflows enabled', () => {
+  const migratedSettings = normalizeBusinessModeSettings({
+    businessMode: 'pharmacy-clinic',
+    pharmacyMode: true,
+    clinicMode: true
+  });
+
+  assert.equal(migratedSettings.businessProfile, 'healthcare');
+  assert.deepEqual(migratedSettings.enabledModules, ['inventory', 'pharmacy', 'clinic']);
+  assert.equal(normalizeBusinessMode(migratedSettings), 'pharmacy-clinic');
+});
+
+test('refilling subtypes keep generic inventory and only enable water-specific operations for water', () => {
+  const fuelSettings = normalizeBusinessModeSettings({
+    businessConfigVersion: 1,
+    businessProfile: 'refilling-station',
+    dispensingType: 'fuel',
+    enabledModules: ['inventory', 'water-refilling']
+  });
+  const previousWaterSettings = normalizeBusinessModeSettings({
+    businessConfigVersion: 1,
+    businessProfile: 'water-refilling',
+    enabledModules: ['inventory', 'water-refilling']
+  });
+
+  assert.equal(fuelSettings.dispensingType, 'fuel');
+  assert.deepEqual(fuelSettings.enabledModules, ['inventory']);
+  assert.equal(fuelSettings.waterRefillingMode, false);
+  assert.equal(previousWaterSettings.businessProfile, 'refilling-station');
+  assert.equal(previousWaterSettings.dispensingType, 'water');
+  assert.equal(previousWaterSettings.waterRefillingMode, true);
+});
+
+test('service workflows can be combined with inventory while pharmacy requires inventory', () => {
+  const combinedCapabilities = getBusinessCapabilities({
+    businessConfigVersion: 1,
+    businessCategory: 'services-repair',
+    businessProfile: 'service-business',
+    enabledModules: ['service-workflow', 'inventory']
+  });
+  assert.equal(combinedCapabilities.serviceWorkflow, true);
+  assert.equal(combinedCapabilities.inventory, true);
+  assert.equal(isBusinessInventoryEnabled(combinedCapabilities), true);
+  assert.equal(getBusinessConfigurationConflict(combinedCapabilities), '');
+  assert.equal(isBusinessInventoryEnabled({ serviceMode: true }), false);
+  assert.equal(isBusinessInventoryEnabled({ serviceMode: true, inventoryEnabled: true }), true);
+  assert.match(getBusinessConfigurationConflict({
+    businessConfigVersion: 1,
+    businessCategory: 'healthcare-pharmacy',
+    businessProfile: 'pharmacy',
+    enabledModules: ['pharmacy']
+  }), /requires inventory/);
+});
+
+test('business type controls have their own settings accordion outside Business Details', () => {
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   const detailsStart = html.indexOf('id="restaurantDetailsSettings"');
   const modeStart = html.indexOf('id="businessModeSettings"');
@@ -47,12 +155,23 @@ test('business mode controls have their own settings accordion outside Business 
   const modeSection = html.slice(modeStart, securityStart);
 
   assert.ok(detailsStart >= 0 && modeStart > detailsStart && securityStart > modeStart);
-  assert.doesNotMatch(detailsSection, /id="(?:businessMode|serviceMode|waterRefillingMode)"/);
-  assert.match(modeSection, /class="settings-header">Business Mode<\/h4>/);
-  for (const mode of ['shop', 'pharmacy', 'clinic', 'pharmacy-clinic']) {
-    assert.match(modeSection, new RegExp(`name="businessMode" value="${mode}"`));
-  }
-  assert.match(modeSection, /id="serviceMode"/);
-  assert.match(modeSection, /id="waterRefillingMode"/);
-  assert.match(modeSection, /onclick="saveSettings\(\)">Save Settings<\/button>/);
+  assert.doesNotMatch(detailsSection, /id="(?:businessType|businessCategory|businessProfile|serviceMode|waterRefillingMode)"/);
+  assert.match(modeSection, /class="settings-header">Business Type &amp; Workflows<\/h4>/);
+  assert.match(modeSection, /id="businessType"/);
+  assert.match(modeSection, /id="dispensingType"/);
+  assert.match(modeSection, /id="businessModuleOptions"/);
+  assert.doesNotMatch(modeSection, /id="(?:serviceMode|waterRefillingMode)"/);
+  assert.match(modeSection, /Retail needs products and stock—not ingredients/);
+  assert.match(modeSection, /specialized fuel-pump, tank, milk-batch, and cold-chain workflows are not included/);
+  assert.match(modeSection, /class="btn business-mode-save" type="button" onclick="saveSettings\(\)">Save Business Type &amp; Workflows<\/button>/);
+  assert.ok(modeSection.indexOf('id="businessModuleOptions"') < modeSection.indexOf('Save Business Type &amp; Workflows'));
+  assert.ok(modeSection.indexOf('Refilling businesses can use general sales') < modeSection.indexOf('Save Business Type &amp; Workflows'));
+
+  const app = fs.readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+  assert.match(app, /recipeBuilder\.hidden = !hasBusinessModule\('restaurant'\)/);
+  assert.match(app, /dispensingTypeRow\.style\.display = isRefillingStation \? '' : 'none'/);
+  assert.match(app, /settingsContent\.style\.maxHeight = `\$\{settingsContent\.scrollHeight\}px`/);
+
+  const css = fs.readFileSync(new URL('../style.css', import.meta.url), 'utf8');
+  assert.match(css, /#businessModeSettings \.business-mode-save\s*\{[^}]*position:\s*sticky/s);
 });
