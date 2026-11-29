@@ -2974,8 +2974,12 @@ async function flushLocalSyncQueue(options = {}) {
   });
 
   let results = [];
+  let flushError = null;
   try {
     results = await repositoryService.flushSyncQueue(options);
+  } catch (error) {
+    flushError = error;
+    console.error('[SYNC] Queue flush failed:', error);
   } finally {
     isSyncing = false;
   }
@@ -3024,23 +3028,34 @@ async function flushLocalSyncQueue(options = {}) {
       successNotice.style.color = '#b45309';
     }
   } else {
-    hasRecentSyncFailure = false;
+    hasRecentSyncFailure = Boolean(flushError);
     updateSyncFailureNotification(0);
   }
-  if (pendingSyncQueue.length > 0 && navigator.onLine) {
-    scheduleBackgroundSync();
+  if (flushError) {
+    const message = flushError.message || 'Unexpected sync error';
+    renderSyncStatus({
+      state: '🟡',
+      label: remainingCount > 0 ? `${remainingCount} Pending` : 'Sync failed',
+      title: `Online • sync attempt failed: ${message}`,
+      background: '#f59e0b',
+      showBadge: remainingCount > 0
+    });
   }
+  if (pendingSyncQueue.length > 0 && navigator.onLine) {
+    scheduleBackgroundSync(flushError ? { retryDelayMs: 5_000 } : {});
+  }
+  if (flushError) throw flushError;
   return results;
 }
 
-async function scheduleBackgroundSync({ immediate = false } = {}) {
+async function scheduleBackgroundSync({ immediate = false, retryDelayMs = 0 } = {}) {
   if (!localRepositoryReady || !localRepository || !navigator.onLine || !currentUser) return;
   if (backgroundSyncTimer) {
     if (!immediate) return;
     clearTimeout(backgroundSyncTimer);
     backgroundSyncTimer = null;
   }
-  let delay = 0;
+  let delay = immediate ? 0 : Math.max(0, Number(retryDelayMs) || 0);
   if (!immediate) {
     try {
       const queue = await localRepository.getSyncQueue();
@@ -3053,7 +3068,7 @@ async function scheduleBackgroundSync({ immediate = false } = {}) {
         .map(action => action?.nextRetryAt ? new Date(action.nextRetryAt).getTime() : 0)
         .filter(time => Number.isFinite(time) && time > now);
       if (!readyActionExists && retryTimes.length > 0) {
-        delay = Math.min(...retryTimes) - now;
+        delay = Math.max(delay, Math.min(...retryTimes) - now);
       }
     } catch (error) {
       console.warn('[SYNC] Could not inspect retry schedule:', error);

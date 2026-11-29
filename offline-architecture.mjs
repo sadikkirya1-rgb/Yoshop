@@ -348,7 +348,7 @@ export function calculatePendingSyncCount(queue = [], unsyncedTransactions = 0) 
 
 export function getSyncRetryDelayMs(retryCount = 1) {
   const attempt = Math.max(1, Math.floor(Number(retryCount) || 1));
-  return Math.min(30_000 * (2 ** Math.min(attempt - 1, 6)), 30 * 60 * 1000);
+  return Math.min(1_000 * (2 ** Math.min(attempt - 1, 9)), 5 * 60 * 1000);
 }
 
 function getSharedMemoryDatabase(dbName) {

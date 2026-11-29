@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createBusinessRepository, createEntityId, createSyncEnvelope, mergeSnapshotData, calculatePendingSyncCount, getSyncRetryDelayMs } from '../offline-architecture.mjs';
 
-test('sync retries back off exponentially and cap at thirty minutes', () => {
-  assert.equal(getSyncRetryDelayMs(1), 30_000);
-  assert.equal(getSyncRetryDelayMs(2), 60_000);
-  assert.equal(getSyncRetryDelayMs(99), 30 * 60 * 1000);
+test('sync retries start quickly, back off, and cap at five minutes', () => {
+  assert.equal(getSyncRetryDelayMs(1), 1_000);
+  assert.equal(getSyncRetryDelayMs(2), 2_000);
+  assert.equal(getSyncRetryDelayMs(99), 5 * 60 * 1000);
 });
 
 test('markSyncActionFailed stores the next retry time instead of retrying immediately', async () => {
