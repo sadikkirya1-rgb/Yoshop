@@ -489,6 +489,30 @@ test('buildInvoiceListItems preserves payment state for invoice previews', () =>
   assert.equal(row.previewData.adjustmentsAppliedToAmountPaid, true);
 });
 
+test('buildInvoiceListItems preserves Water Station sale details for invoice previews', () => {
+  const waterStation = {
+    volumeLitres: 20,
+    containersIssued: 1,
+    containersReturned: 0,
+    isDelivery: false
+  };
+  const [row] = buildInvoiceListItems({
+    customers: [{ id: 'cust-water', name: 'Water Customer' }],
+    transactions: [{
+      id: 'tx-water',
+      date: '2026-11-29T10:00:00.000Z',
+      customerId: 'cust-water',
+      customerNameReal: 'Water Customer',
+      total: 25000,
+      amountPaid: 0,
+      balance: -25000,
+      waterStation
+    }]
+  });
+
+  assert.deepEqual(row.previewData.waterStation, waterStation);
+});
+
 test('calculateInvoicePaymentSummary repairs an overpaid stale invoice using its stored balance', () => {
   const summary = calculateInvoicePaymentSummary({
     total: 300000,

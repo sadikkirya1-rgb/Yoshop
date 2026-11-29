@@ -1,4 +1,4 @@
-const CACHE_NAME = 'yoshop-v108';
+const CACHE_NAME = 'yoshop-v116';
 
 const APP_SHELL_URLS = [
   '/',
@@ -30,6 +30,7 @@ const APP_SHELL_URLS = [
   '/kiosk.js?v=20261109-service-ticket-v4',
   '/invoice-utils.mjs',
   '/pharmacy-utils.mjs',
+  '/water-station-utils.mjs',
 
   '/offline-architecture.mjs',
   '/auth-utils.mjs',
@@ -88,6 +89,7 @@ const QUERYLESS_APP_PATHS = new Set([
   '/app.js',
   '/invoice-utils.mjs',
   '/pharmacy-utils.mjs',
+  '/water-station-utils.mjs',
   '/style.css',
   '/offline-architecture.mjs',
   '/auth-utils.mjs',

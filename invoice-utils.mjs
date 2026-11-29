@@ -511,6 +511,7 @@ export function buildInvoiceListItems({ customers = [], transactions = [] } = {}
         subtotal: transaction.subtotal !== undefined ? Number(transaction.subtotal) : total,
         tax: transaction.tax !== undefined ? Number(transaction.tax) : 0,
         deliveryFee: transaction.deliveryFee !== undefined ? Number(transaction.deliveryFee) : 0,
+        ...(transaction.waterStation ? { waterStation: transaction.waterStation } : {}),
         discount: transaction.discount || { amount: 0 },
         receiptType: 'customerDebtInvoice',
         paymentMethod: transaction.paymentMethod || 'On Account',

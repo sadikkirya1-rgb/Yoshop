@@ -16,6 +16,7 @@ test('reset utility clears all app state buckets and preserves defaults as fresh
   assert.deepEqual(resetState.purchaseHistory, []);
   assert.deepEqual(resetState.wastageLossHistory, []);
   assert.deepEqual(resetState.restockHistory, []);
+  assert.deepEqual(resetState.waterStationRecords, []);
   assert.deepEqual(resetState.activeOrders, {});
   assert.deepEqual(resetState.appNotifications, []);
   assert.deepEqual(resetState.auditTrail, []);
@@ -23,6 +24,7 @@ test('reset utility clears all app state buckets and preserves defaults as fresh
   assert.deepEqual(resetState.appAdminSettings, defaultAppAdminSettings);
   assert.ok(APP_STORAGE_KEYS_TO_CLEAR.includes('transactions'));
   assert.ok(APP_STORAGE_KEYS_TO_CLEAR.includes('purchaseHistory'));
+  assert.ok(APP_STORAGE_KEYS_TO_CLEAR.includes('waterStationRecords'));
   assert.ok(APP_STORAGE_KEYS_TO_CLEAR.includes('supplierList') || APP_STORAGE_KEYS_TO_CLEAR.includes('suppliers'));
 });
 

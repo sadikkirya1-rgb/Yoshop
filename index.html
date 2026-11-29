@@ -317,6 +317,22 @@
             <option value="">Walk-in Customer</option>
           </select>
         </div>
+        <div id="waterSaleFields" class="water-sale-fields" style="display:none;">
+          <strong>Water station details (optional)</strong>
+          <p>Enter these for refill-volume and returnable-container reporting. Sale amount remains the normal POS total.</p>
+          <div class="input-row">
+            <label>Refill volume (litres) <input id="waterSaleVolumeLitres" type="number" min="0" step="0.1" value="0"></label>
+            <label>Containers issued <input id="waterSaleContainersIssued" type="number" min="0" step="1" value="0"></label>
+            <label>Containers returned <input id="waterSaleContainersReturned" type="number" min="0" step="1" value="0"></label>
+          </div>
+          <label class="water-delivery-toggle"><input id="waterSaleIsDelivery" type="checkbox" onchange="toggleWaterSaleDeliveryFields()"> This sale needs delivery</label>
+          <div id="waterSaleDeliveryFields" style="display:none;">
+            <div class="input-row">
+              <label>Delivery address <input id="waterSaleDeliveryAddress" type="text" maxlength="240"></label>
+              <label>Driver / rider <input id="waterSaleDeliveryDriver" type="text" maxlength="100"></label>
+            </div>
+          </div>
+        </div>
         <div id="paymentLoyaltyRow" class="payment-loyalty-row" style="display:none;">
           <label for="paymentLoyaltyPoints">Redeem points:</label>
           <input type="number" id="paymentLoyaltyPoints" min="0" step="100" value="0" oninput="updatePaymentTotals()">
@@ -609,6 +625,7 @@
       <button onclick="showTab('staffTab', this)"><span>👥</span><span>Staff</span></button>
       <button onclick="showTab('customerTab', this)"><span>👤</span><span>Customers</span></button>
       <button onclick="showTab('invoicesTab', this)"><span>📄</span><span>Invoices</span></button>
+      <button id="nav-water-station-btn" onclick="showTab('waterStationTab', this)"><span>💧</span><span>Water Station</span></button>
       <button onclick="showTab('stockTab', this)"><span>📦</span><span>Stock</span></button>
       <button onclick="showTab('purchaseTab', this)"><span>🛒</span><span>Purchase</span></button>
       <button onclick="showTab('supplierTab', this)"><span>🏭</span><span>Supplier</span></button>
@@ -1225,6 +1242,180 @@
             </thead>
             <tbody id="invoiceListBody"></tbody>
           </table>
+        </div>
+      </section>
+
+      <section id="waterStationTab" style="display:none;">
+        <div class="water-station-heading">
+          <div>
+            <p class="water-station-eyebrow">WATER REFILLING OPERATIONS</p>
+            <h3>💧 Water Station</h3>
+            <p>Track refill sales, returnable containers, deliveries, station stock, and quality/production checks.</p>
+          </div>
+          <button type="button" class="btn btn-success" onclick="startWaterRefillSale()">🧾 Start refill sale</button>
+        </div>
+        <div id="waterStationModeNotice" class="water-station-notice" hidden>
+          Enable Water Refilling Mode in Settings to use this workspace.
+        </div>
+        <div id="waterStationWorkspace">
+          <div class="water-station-tabs" role="tablist" aria-label="Water station sections" onkeydown="handleWaterStationTabKeydown(event)">
+            <button type="button" class="water-station-tab active" id="waterStationTabOverview" role="tab" aria-selected="true" aria-controls="waterStationViewOverview" tabindex="0" data-water-station-view="overview" onclick="setWaterStationView('overview', this)">Overview</button>
+            <button type="button" class="water-station-tab" id="waterStationTabContainers" role="tab" aria-selected="false" aria-controls="waterStationViewContainers" tabindex="-1" data-water-station-view="containers" onclick="setWaterStationView('containers', this)">Containers</button>
+            <button type="button" class="water-station-tab" id="waterStationTabDeliveries" role="tab" aria-selected="false" aria-controls="waterStationViewDeliveries" tabindex="-1" data-water-station-view="deliveries" onclick="setWaterStationView('deliveries', this)">Deliveries</button>
+            <button type="button" class="water-station-tab" id="waterStationTabStock" role="tab" aria-selected="false" aria-controls="waterStationViewStock" tabindex="-1" data-water-station-view="stock" onclick="setWaterStationView('stock', this)">Station stock</button>
+            <button type="button" class="water-station-tab" id="waterStationTabQuality" role="tab" aria-selected="false" aria-controls="waterStationViewQuality" tabindex="-1" data-water-station-view="quality" onclick="setWaterStationView('quality', this)">Production &amp; quality</button>
+            <button type="button" class="water-station-tab" id="waterStationTabActivity" role="tab" aria-selected="false" aria-controls="waterStationViewActivity" tabindex="-1" data-water-station-view="activity" onclick="setWaterStationView('activity', this)">Activity</button>
+          </div>
+
+          <div id="waterStationViewOverview" class="water-station-view" role="tabpanel" aria-labelledby="waterStationTabOverview" tabindex="0">
+            <div id="waterOverviewDateFilters" class="water-station-date-filters"></div>
+            <div id="waterStationSummary" class="water-station-summary" role="region" aria-label="Water station summary metrics" tabindex="0"></div>
+            <div class="water-station-quick-actions">
+              <div>
+                <h4>Quick actions</h4>
+                <p>Choose a task to get straight to the right station workflow.</p>
+              </div>
+              <div class="water-station-quick-action-grid" role="region" aria-label="Water station quick actions" tabindex="0">
+                <button type="button" class="water-station-quick-action" onclick="setWaterStationView('containers')"><span aria-hidden="true">♻</span><strong>Record containers</strong></button>
+                <button type="button" class="water-station-quick-action" onclick="setWaterStationView('deliveries')"><span aria-hidden="true">🚚</span><strong>Manage deliveries</strong></button>
+                <button type="button" class="water-station-quick-action" onclick="setWaterStationView('stock')"><span aria-hidden="true">📦</span><strong>Adjust station stock</strong></button>
+                <button type="button" class="water-station-quick-action" onclick="setWaterStationView('quality')"><span aria-hidden="true">🧪</span><strong>Log production</strong></button>
+              </div>
+            </div>
+          </div>
+
+          <div id="waterStationViewContainers" class="water-station-view" role="tabpanel" aria-labelledby="waterStationTabContainers" tabindex="0" hidden>
+            <div class="water-station-view-heading"><div><h4>Containers &amp; deposits</h4><p>Keep customer container balances and deposits up to date.</p></div></div>
+            <div id="waterContainerDateFilters" class="water-station-date-filters"></div>
+            <div id="waterContainerSummary" class="water-station-summary water-station-section-summary" role="region" aria-label="Container summary metrics"></div>
+            <div class="form-panel water-station-panel water-station-table-panel">
+              <div class="water-station-form-toolbar">
+                <div><h4>Customer balances</h4><p>Containers currently out and net deposit held by customer.</p></div>
+                <button id="waterContainerAddButton" type="button" class="btn" aria-expanded="false" aria-controls="waterContainerMovementForm" onclick="toggleWaterContainerMovementForm()">+ Record movement</button>
+              </div>
+              <form id="waterContainerMovementForm" class="water-station-collapsible-form" onsubmit="saveWaterContainerMovement(event)" hidden>
+                <p>Enter any containers issued, returned, lost, or deposit amounts for this customer.</p>
+                <div class="water-container-movement-fields">
+                  <label class="water-container-customer-field">Customer
+                    <select id="waterContainerCustomer"></select>
+                  </label>
+                  <label>Issued <input id="waterContainersIssued" type="number" min="0" step="1" value="0"></label>
+                  <label>Returned <input id="waterContainersReturned" type="number" min="0" step="1" value="0"></label>
+                  <label>Lost <input id="waterContainersLost" type="number" min="0" step="1" value="0"></label>
+                  <label>Deposit charged <input id="waterDepositCharged" type="number" min="0" step="0.01" value="0"></label>
+                  <label>Deposit refunded <input id="waterDepositRefunded" type="number" min="0" step="0.01" value="0"></label>
+                  <label class="water-container-note-field">Note <input id="waterContainerNote" type="text" maxlength="240" placeholder="Optional reason or reference"></label>
+                </div>
+                <div class="water-station-form-actions">
+                  <button class="btn" type="submit">Save container movement</button>
+                  <button class="btn btn-secondary" type="button" onclick="toggleWaterContainerMovementForm(false)">Cancel</button>
+                </div>
+              </form>
+              <div class="u-overflow-x-auto"><table class="table-excel"><thead><tr><th>Customer</th><th>Containers out</th><th>Lost</th><th>Net deposit held</th></tr></thead><tbody id="waterContainerBalancesBody"></tbody></table></div>
+            </div>
+          </div>
+
+          <div id="waterStationViewDeliveries" class="water-station-view" role="tabpanel" aria-labelledby="waterStationTabDeliveries" tabindex="0" hidden>
+            <div class="water-station-view-heading"><div><h4>Delivery tracking</h4><p>Link deliveries to a POS invoice where applicable and keep their status current.</p></div></div>
+            <div id="waterDeliveryDateFilters" class="water-station-date-filters"></div>
+            <div id="waterDeliverySummary" class="water-station-summary water-station-section-summary" role="region" aria-label="Delivery summary metrics"></div>
+            <div class="form-panel water-station-panel water-station-table-panel">
+              <div class="water-station-form-toolbar">
+                <div><h4>Delivery activity</h4><p>Update status here as each order moves through delivery.</p></div>
+                <button id="waterDeliveryAddButton" type="button" class="btn" aria-expanded="false" aria-controls="waterDeliveryForm" onclick="toggleWaterDeliveryForm()">+ Schedule delivery</button>
+              </div>
+              <form id="waterDeliveryForm" class="water-station-collapsible-form" onsubmit="saveWaterDelivery(event)" hidden>
+                <div class="water-delivery-fields">
+                  <label class="water-delivery-reference-field">Invoice / order reference <input id="waterDeliveryReference" type="text" maxlength="80"></label>
+                  <label class="water-delivery-customer-field">Customer
+                    <select id="waterDeliveryCustomer"></select>
+                  </label>
+                  <label class="water-delivery-address-field">Delivery address <input id="waterDeliveryAddress" type="text" maxlength="240" required></label>
+                  <label class="water-delivery-driver-field">Driver / rider <input id="waterDeliveryDriver" type="text" maxlength="100"></label>
+                  <label class="water-delivery-status-field">Status
+                    <select id="waterDeliveryStatus">
+                      <option value="pending">Pending</option>
+                      <option value="out_for_delivery">Out for delivery</option>
+                      <option value="delivered">Delivered</option>
+                      <option value="cancelled">Cancelled</option>
+                    </select>
+                  </label>
+                  <label class="water-delivery-note-field">Note <input id="waterDeliveryNote" type="text" maxlength="240"></label>
+                </div>
+                <div class="water-station-form-actions">
+                  <button class="btn" type="submit">Save delivery</button>
+                  <button class="btn btn-secondary" type="button" onclick="toggleWaterDeliveryForm(false)">Cancel</button>
+                </div>
+              </form>
+              <div class="u-overflow-x-auto"><table class="table-excel"><thead><tr><th>Date</th><th>Reference</th><th>Customer / address</th><th>Status</th></tr></thead><tbody id="waterDeliveriesBody"></tbody></table></div>
+            </div>
+          </div>
+
+          <div id="waterStationViewStock" class="water-station-view" role="tabpanel" aria-labelledby="waterStationTabStock" tabindex="0" hidden>
+            <div class="water-station-view-heading"><div><h4>Station stock</h4><p>One shared inventory for Water Station and Main Stock.</p></div></div>
+            <div id="waterStockDateFilters" class="water-station-date-filters"></div>
+            <div id="waterStockSummary" class="water-station-summary water-station-section-summary" role="region" aria-label="Station stock summary metrics"></div>
+            <div class="form-panel water-station-panel water-station-stock-panel">
+              <div class="water-station-stock-toolbar">
+                <div><h4>Main Stock balances</h4><p>Changes here update POS inventory, purchases, and stock history. Reconcile any older station-only counts against the actual stock.</p></div>
+                <button id="waterStockOpenButton" type="button" class="btn btn-secondary" onclick="openMainStockForWaterStation()">Open Main Stock</button>
+                <button id="waterStockAddButton" type="button" class="btn" aria-expanded="false" aria-controls="waterStockAdjustmentForm" onclick="toggleWaterStockAdjustmentForm()">+ Add stock adjustment</button>
+              </div>
+              <form id="waterStockAdjustmentForm" class="water-station-stock-form" onsubmit="saveWaterStockAdjustment(event)" hidden>
+                <div class="water-stock-adjustment-fields">
+                  <label class="water-stock-item-field">Main Stock item
+                    <select id="waterStockItem" required>
+                      <option value="">Select a Main Stock item</option>
+                    </select>
+                  </label>
+                  <label class="water-stock-quantity-field">Quantity change (+/-) <input id="waterStockQuantity" type="number" step="0.01" required></label>
+                  <label class="water-stock-note-field">Note <input id="waterStockNote" type="text" maxlength="240"></label>
+                </div>
+                <div class="water-station-stock-form-actions">
+                  <button class="btn" type="submit">Update Main Stock</button>
+                  <button class="btn btn-secondary" type="button" onclick="toggleWaterStockAdjustmentForm(false)">Cancel</button>
+                </div>
+              </form>
+              <div class="u-overflow-x-auto"><table class="table-excel"><thead><tr><th>Main Stock item</th><th>Unit</th><th>Stock balance</th><th>Low-stock level</th></tr></thead><tbody id="waterStockBalancesBody"></tbody></table></div>
+            </div>
+          </div>
+
+          <div id="waterStationViewQuality" class="water-station-view" role="tabpanel" aria-labelledby="waterStationTabQuality" tabindex="0" hidden>
+            <div class="water-station-view-heading"><div><h4>Production &amp; quality log</h4><p>Capture batch and test details for your operational records. Entries do not certify water or replace required testing.</p></div></div>
+            <div id="waterQualityDateFilters" class="water-station-date-filters"></div>
+            <div id="waterQualitySummary" class="water-station-summary water-station-section-summary" role="region" aria-label="Production and quality summary metrics"></div>
+            <div class="form-panel water-station-panel water-station-table-panel">
+              <div class="water-station-form-toolbar">
+                <div><h4>Production &amp; quality records</h4><p>Review saved production volumes and water-quality measurements.</p></div>
+                <button id="waterQualityAddButton" type="button" class="btn" aria-expanded="false" aria-controls="waterQualityForm" onclick="toggleWaterQualityForm()">+ Add production / quality log</button>
+              </div>
+              <form id="waterQualityForm" class="water-station-quality-form water-station-collapsible-form" onsubmit="saveWaterQualityRecord(event)" hidden>
+                <div class="water-quality-fields">
+                  <label class="water-quality-date-field">Date <input id="waterQualityDate" type="date" required></label>
+                  <label class="water-quality-batch-field">Batch / production reference <input id="waterQualityBatch" type="text" maxlength="80"></label>
+                  <label class="water-quality-litres-field">Litres produced <input id="waterProducedLitres" type="number" min="0" step="0.1"></label>
+                  <label class="water-quality-ph-field">pH <input id="waterQualityPh" type="number" min="0" max="14" step="0.01"></label>
+                  <label class="water-quality-tds-field">TDS (ppm) <input id="waterQualityTds" type="number" min="0" step="1"></label>
+                  <label class="water-quality-chlorine-field">Chlorine (mg/L) <input id="waterQualityChlorine" type="number" min="0" step="0.01"></label>
+                  <label class="water-quality-notes-field">Notes / test result <input id="waterQualityNotes" type="text" maxlength="300"></label>
+                </div>
+                <div class="water-station-form-actions">
+                  <button class="btn" type="submit">Save production / quality log</button>
+                  <button class="btn btn-secondary" type="button" onclick="toggleWaterQualityForm(false)">Cancel</button>
+                </div>
+              </form>
+              <div class="u-overflow-x-auto"><table class="table-excel"><thead><tr><th>Date</th><th>Batch</th><th>Litres produced</th><th>pH</th><th>TDS (ppm)</th><th>Chlorine (mg/L)</th><th>Notes / test result</th></tr></thead><tbody id="waterQualityRecordsBody"></tbody></table></div>
+            </div>
+          </div>
+
+          <div id="waterStationViewActivity" class="water-station-view" role="tabpanel" aria-labelledby="waterStationTabActivity" tabindex="0" hidden>
+            <div class="water-station-view-heading"><div><h4>Recent station activity</h4><p>Refill sales and station records, with their current sync status.</p></div></div>
+            <div id="waterActivityDateFilters" class="water-station-date-filters"></div>
+            <div id="waterActivitySummary" class="water-station-summary water-station-section-summary" role="region" aria-label="Activity summary metrics"></div>
+            <div class="form-panel water-station-panel water-station-activity-panel">
+              <div class="u-overflow-x-auto"><table class="table-excel"><thead><tr><th>Date</th><th>Activity</th><th>Details</th><th>Status</th></tr></thead><tbody id="waterStationRecordsBody"></tbody></table></div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -2017,6 +2208,14 @@
             </div>
             <small class="u-fs-08 u-text-muted">New sales earn points only on amounts collected. Existing sales are not automatically backfilled.</small>
             <h4>Sales workflow</h4>
+            <div class="input-row">
+              <label for="waterRefillingMode">Water refilling station:</label>
+              <label style="display:flex; align-items:center; gap:8px; margin:0;">
+                <input type="checkbox" id="waterRefillingMode">
+                <span>Enable the water station workspace, container ledger, deliveries, and quality/production logs</span>
+              </label>
+            </div>
+            <small class="u-fs-08 u-text-muted">Water Refilling Mode keeps the normal Shop checkout, customers, purchases, stock, and reports, and adds station-specific records. Save Settings to apply on this shop’s devices.</small>
             <div class="input-row">
               <label for="serviceMode">Service-only workflow:</label>
               <label style="display:flex; align-items:center; gap:8px; margin:0;">

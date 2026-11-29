@@ -26,6 +26,7 @@ const DEFAULT_ENTITY_STORES = [
   'settings', 'appAdminSettings', 'businessProfile',
   'subscription',
   'productImages',
+  'waterStationRecords',
   'metadata',
   'databaseVersion',
   'appState',
@@ -62,7 +63,9 @@ const ENTITY_STORE_MAP = {
   appAdminSettings: 'appAdminSettings',
   productImage: 'productImages', productImages: 'productImages',
   metadata: 'metadata', databaseVersion: 'databaseVersion',
-  appState: 'appState', syncQueue: 'syncQueue'
+  appState: 'appState',
+  syncQueue: 'syncQueue',
+  waterStationRecords: 'waterStationRecords'
 };
 
 const MEMORY_DATABASES = new Map();
@@ -365,7 +368,7 @@ export function createBusinessRepository(options = {}) {
   const storeName = options.storeName || 'appState';
   const queueStoreName = options.queueStoreName || 'syncQueue';
   const metadataStoreName = options.metadataStoreName || 'metadata';
-  const dbVersion = options.dbVersion || 3;
+  const dbVersion = options.dbVersion || 4;
 
   let db = null;
   let dbPromise = null;
