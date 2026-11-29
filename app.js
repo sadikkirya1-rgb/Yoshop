@@ -18,7 +18,7 @@ import { normalizeSettings, getThemePreference } from './theme-utils.mjs';
 import { createRepositoryService } from './repository-service.mjs';
 import { createCloudRepositoryService } from './cloud-service.mjs';
 import { resetActiveOrdersCart } from './dashboard-state-utils.mjs';
-import { normalizePermissions, hasPermission, canModifyTransaction as canModifyTransactionByPermission, getEffectivePermissions, getFirstAllowedTab, ACTION_PERMISSION_TOKENS } from './permission-utils.mjs';
+import { normalizePermissions, hasPermission, canModifyTransaction as canModifyTransactionByPermission, hasWaterStationSpecificPermissions as hasWaterStationSpecificPermissionsForStaff, canAccessWaterStationWorkspace as canAccessWaterStationWorkspaceForStaff, canWriteWaterStationAction, getEffectivePermissions, getFirstAllowedTab, ACTION_PERMISSION_TOKENS } from './permission-utils.mjs';
 import { deduplicateRecords, getCanonicalProductCatalog, mergeProductRecord, findMatchingProductEntry, hasNewerStockUpdate, shouldPreferIncomingRecord } from './record-utils.mjs';
 import { getAuthErrorMessage, isDeletedAccountStatus } from './auth-utils.mjs';
 import { APP_STORAGE_KEYS_TO_CLEAR, getAppResetState, persistResetGuard, readResetGuard, clearResetGuard } from './reset-utils.mjs';
@@ -6861,8 +6861,25 @@ function getSectionPermissionKey(tabId = '') {
   return {
     dashboardTab: 'dashboard', menuTab: 'sales', kioskMenuTab: 'kioskmenu', addDishTab: 'products', categoryTab: 'categories',
     unitTab: 'units', staffTab: 'staff', customerTab: 'customers', stockTab: 'inventory', purchaseTab: 'purchases',
-    transactionsTab: 'sales', reportsTab: 'reports', settingsTab: 'settings', invoicesTab: 'invoices', waterStationTab: 'sales'
+    transactionsTab: 'sales', reportsTab: 'reports', settingsTab: 'settings', invoicesTab: 'invoices', waterStationTab: 'waterstation'
   }[tabId] || '';
+}
+
+function hasWaterStationSpecificPermissions() {
+  return hasWaterStationSpecificPermissionsForStaff(currentUserPermissions);
+}
+
+function canAccessWaterStationWorkspace() {
+  return canAccessWaterStationWorkspaceForStaff(currentUserRole, currentUserPermissions);
+}
+
+function canAccessSectionTab(tabId = '') {
+  if (isFullAccessRole()) return true;
+  if (tabId === 'waterStationTab') return canAccessWaterStationWorkspace();
+  const sectionKey = getSectionPermissionKey(tabId);
+  return currentUserPermissions.includes(tabId) || Boolean(sectionKey && (
+    canPerformAction(`${sectionKey}.read`) || canPerformAction(`${sectionKey}.write`)
+  ));
 }
 
 function getActiveTabStorageKey() {
@@ -6905,12 +6922,7 @@ function getRestorableActiveTabId() {
   }
   return [storedTabId, hashTabId].find(tabId => {
     const section = tabId && document.getElementById(tabId);
-    const sectionKey = getSectionPermissionKey(tabId);
-    const hasSectionAccess = sectionKey && (
-      canPerformAction(`${sectionKey}.read`) || canPerformAction(`${sectionKey}.write`)
-    );
-    const hasAccess = isFullAccessRole() || currentUserPermissions.includes(tabId) || hasSectionAccess;
-    return section?.tagName === 'SECTION' && hasAccess;
+    return section?.tagName === 'SECTION' && canAccessSectionTab(tabId);
   });
 }
 
@@ -6918,12 +6930,7 @@ function showTab(tabId, btn) {
   if (settings?.waterRefillingMode === true && ['kioskMenuTab', 'wastageLossTab'].includes(tabId)) {
     return showAppAlert('This section is hidden while Water Refilling Mode is enabled.', 'Water Station Mode');
   }
-  const hasFullAccess = isFullAccessRole();
-  const sectionKey = getSectionPermissionKey(tabId);
-  const hasSectionAccess = sectionKey && (
-    canPerformAction(`${sectionKey}.read`) || canPerformAction(`${sectionKey}.write`)
-  );
-  if (!hasFullAccess && !currentUserPermissions.includes(tabId) && !hasSectionAccess) {
+  if (!canAccessSectionTab(tabId)) {
     playErrorSound();
     return showAppAlert("Access Denied: You do not have permission to open this section.", 'Access Denied');
   }
@@ -7532,44 +7539,74 @@ function applyWaterRefillingModeUI(enabled = settings?.waterRefillingMode === tr
   if (enabled) renderWaterStationPanel();
 }
 
-function canWriteWaterStationRecords() {
-  return isFullAccessRole() || canPerformAction('sales.write');
+function canWriteWaterStationRecords(action) {
+  return canWriteWaterStationAction(currentUserRole, currentUserPermissions, action);
 }
 
 function canWriteWaterStationInventory() {
-  return isFullAccessRole() || canPerformAction('inventory.write');
+  if (isFullAccessRole()) return true;
+  if (hasWaterStationSpecificPermissions()) {
+    return canPerformAction('waterstation.write')
+      || canPerformAction('waterstation.stock.write');
+  }
+  return canPerformAction('inventory.write');
 }
 
 function canAccessWaterStationInventory() {
+  if (hasWaterStationSpecificPermissions()) {
+    return canPerformAction('waterstation.read') || canPerformAction('waterstation.write')
+      || canPerformAction('waterstation.stock.write');
+  }
+  return isFullAccessRole() || currentUserPermissions.includes('stockTab')
+    || canPerformAction('inventory.read') || canPerformAction('inventory.write');
+}
+
+function canAccessMainStock() {
   return isFullAccessRole() || currentUserPermissions.includes('stockTab')
     || canPerformAction('inventory.read') || canPerformAction('inventory.write');
 }
 
 function applyWaterStationPermissions() {
-  const canWrite = canWriteWaterStationRecords();
   const section = document.getElementById('waterStationTab');
-  section?.querySelectorAll('form input, form select, form textarea, form button, [data-water-delivery-id]')
-    .forEach(control => { control.disabled = !canWrite; });
+  const configureForm = (selector, allowed) => {
+    section?.querySelectorAll(`${selector} input, ${selector} select, ${selector} textarea, ${selector} button`)
+      .forEach(control => { control.disabled = !allowed; });
+  };
+  configureForm('#waterContainerMovementForm', canWriteWaterStationRecords('containers'));
+  configureForm('#waterDeliveryForm', canWriteWaterStationRecords('deliveries'));
+  configureForm('#waterQualityForm', canWriteWaterStationRecords('quality'));
+  configureForm('#waterMaintenanceForm', canWriteWaterStationRecords('maintenance'));
+  configureForm('#waterDailyCloseForm', canWriteWaterStationRecords('daily_close'));
+  section?.querySelectorAll('[data-water-delivery-id]')
+    .forEach(control => { control.disabled = !canWriteWaterStationRecords('deliveries'); });
+  const waterSaleFields = document.getElementById('waterSaleFields');
+  waterSaleFields?.querySelectorAll('input, select, textarea, button')
+    .forEach(control => { control.disabled = !canWriteWaterStationRecords('checkout'); });
   const startSaleButton = section?.querySelector('.water-station-heading button');
-  if (startSaleButton) startSaleButton.disabled = !canWrite;
+  if (startSaleButton) startSaleButton.disabled = !canWriteWaterStationRecords('checkout');
   const deliveryAddButton = document.getElementById('waterDeliveryAddButton');
-  if (deliveryAddButton) deliveryAddButton.disabled = !canWrite;
+  if (deliveryAddButton) deliveryAddButton.disabled = !canWriteWaterStationRecords('deliveries');
   const containerAddButton = document.getElementById('waterContainerAddButton');
-  if (containerAddButton) containerAddButton.disabled = !canWrite;
+  if (containerAddButton) containerAddButton.disabled = !canWriteWaterStationRecords('containers');
   const qualityAddButton = document.getElementById('waterQualityAddButton');
-  if (qualityAddButton) qualityAddButton.disabled = !canWrite;
+  if (qualityAddButton) qualityAddButton.disabled = !canWriteWaterStationRecords('quality');
   const stockAddButton = document.getElementById('waterStockAddButton');
   if (stockAddButton) stockAddButton.disabled = !canWriteWaterStationInventory();
   const stockUsageButton = document.getElementById('waterStockUsageOpenButton');
   if (stockUsageButton) stockUsageButton.disabled = !canWriteWaterStationInventory();
   const stockOpenButton = document.getElementById('waterStockOpenButton');
-  if (stockOpenButton) stockOpenButton.disabled = !canAccessWaterStationInventory();
+  if (stockOpenButton) stockOpenButton.disabled = !canAccessMainStock();
   section?.querySelectorAll('#waterStockAdjustmentForm input, #waterStockAdjustmentForm select, #waterStockAdjustmentForm textarea, #waterStockAdjustmentForm button')
     .forEach(control => { control.disabled = !canWriteWaterStationInventory(); });
   section?.querySelectorAll('#waterStockUsageForm input, #waterStockUsageForm select, #waterStockUsageForm textarea, #waterStockUsageForm button')
     .forEach(control => { control.disabled = !canWriteWaterStationInventory(); });
   const maintenanceAddButton = document.getElementById('waterMaintenanceAddButton');
-  if (maintenanceAddButton) maintenanceAddButton.disabled = !canWriteWaterStationRecords();
+  if (maintenanceAddButton) maintenanceAddButton.disabled = !canWriteWaterStationRecords('maintenance');
+  const stockPanel = section?.querySelector('#waterStationViewStock .water-station-stock-panel');
+  if (stockPanel) stockPanel.style.display = canAccessWaterStationInventory() ? '' : 'none';
+  const canReadStock = canAccessWaterStationInventory();
+  section?.querySelectorAll('[data-water-station-view="stock"], [data-water-station-requires-inventory]')
+    .forEach(control => { control.style.display = canReadStock ? '' : 'none'; });
 }
 
 function toggleWaterSaleDeliveryFields() {
@@ -7585,6 +7622,24 @@ function makeWaterStationRecordId() {
 }
 
 async function saveWaterStationRecord(record) {
+  const recordWriteActions = {
+    refill_sale: 'checkout',
+    container_movement: 'containers',
+    delivery: 'deliveries',
+    stock_adjustment: 'stock',
+    stock_usage: 'stock',
+    stock_wastage: 'stock',
+    water_quality: 'quality',
+    maintenance: 'maintenance',
+    daily_close: 'daily_close'
+  };
+  const action = recordWriteActions[record?.type];
+  const allowed = action === 'stock'
+    ? canWriteWaterStationInventory()
+    : action && canWriteWaterStationRecords(action);
+  if (!allowed) {
+    throw new Error('You do not have permission to save this Water Station record.');
+  }
   const now = new Date().toISOString();
   const id = record.id || record.recordId || makeWaterStationRecordId();
   const normalized = {
@@ -7673,6 +7728,9 @@ function getWaterStationRecordTypeLabel(type = '') {
 function setWaterStationView(view, tabButton) {
   const views = ['overview', 'containers', 'deliveries', 'stock', 'quality', 'activity'];
   if (!views.includes(view)) return;
+  if (view === 'stock' && !canAccessWaterStationInventory()) {
+    return showAppAlert('You need inventory access to open Station Stock.', 'Access Denied');
+  }
   const tabs = Array.from(document.querySelectorAll('#waterStationTab [role="tab"]'));
   const selectedTab = tabButton || tabs.find(tab => tab.dataset.waterStationView === view);
   if (!selectedTab) return;
@@ -8108,7 +8166,7 @@ function renderWaterStationPanel() {
 
 async function saveWaterContainerMovement(event) {
   event?.preventDefault();
-  if (!canWriteWaterStationRecords()) {
+  if (!canWriteWaterStationRecords('containers')) {
     return showAppAlert('You need sales write access to change water station records.', 'Access Denied');
   }
   const issued = Number(document.getElementById('waterContainersIssued')?.value || 0);
@@ -8148,7 +8206,7 @@ async function saveWaterContainerMovement(event) {
 }
 
 function toggleWaterContainerMovementForm(show) {
-  if (!canWriteWaterStationRecords()) {
+  if (!canWriteWaterStationRecords('containers')) {
     return showAppAlert('You need sales write access to change water station records.', 'Access Denied');
   }
   const form = document.getElementById('waterContainerMovementForm');
@@ -8168,7 +8226,7 @@ function toggleWaterContainerMovementForm(show) {
 
 async function saveWaterDelivery(event) {
   event?.preventDefault();
-  if (!canWriteWaterStationRecords()) {
+  if (!canWriteWaterStationRecords('deliveries')) {
     return showAppAlert('You need sales write access to change water station records.', 'Access Denied');
   }
   const address = document.getElementById('waterDeliveryAddress')?.value.trim() || '';
@@ -8197,7 +8255,7 @@ async function saveWaterDelivery(event) {
 }
 
 function toggleWaterDeliveryForm(show) {
-  if (!canWriteWaterStationRecords()) {
+  if (!canWriteWaterStationRecords('deliveries')) {
     return showAppAlert('You need sales write access to change water station records.', 'Access Denied');
   }
   const form = document.getElementById('waterDeliveryForm');
@@ -8343,7 +8401,7 @@ function toggleWaterStockUsageForm(show) {
 }
 
 function openMainStockForWaterStation() {
-  if (!canAccessWaterStationInventory()) {
+  if (!canAccessMainStock()) {
     return showAppAlert('You need inventory access to open Main Stock.', 'Access Denied');
   }
   const stockTabButton = document.querySelector('nav button[onclick*="stockTab"]');
@@ -8353,7 +8411,7 @@ function openMainStockForWaterStation() {
 
 async function saveWaterMaintenanceRecord(event) {
   event?.preventDefault();
-  if (!canWriteWaterStationRecords()) {
+  if (!canWriteWaterStationRecords('maintenance')) {
     return showAppAlert('You need sales write access to change water station records.', 'Access Denied');
   }
   const equipment = document.getElementById('waterMaintenanceEquipment')?.value.trim() || '';
@@ -8381,7 +8439,7 @@ async function saveWaterMaintenanceRecord(event) {
 }
 
 function toggleWaterMaintenanceForm(show) {
-  if (!canWriteWaterStationRecords()) {
+  if (!canWriteWaterStationRecords('maintenance')) {
     return showAppAlert('You need sales write access to change water station records.', 'Access Denied');
   }
   const form = document.getElementById('waterMaintenanceForm');
@@ -8397,7 +8455,7 @@ function toggleWaterMaintenanceForm(show) {
 
 async function saveWaterDailyClose(event) {
   event?.preventDefault();
-  if (!canWriteWaterStationRecords()) {
+  if (!canWriteWaterStationRecords('daily_close')) {
     return showAppAlert('You need sales write access to save a daily close.', 'Access Denied');
   }
   const closeDate = document.getElementById('waterDailyCloseDate')?.value || '';
@@ -8450,7 +8508,7 @@ async function saveWaterDailyClose(event) {
 
 async function saveWaterQualityRecord(event) {
   event?.preventDefault();
-  if (!canWriteWaterStationRecords()) {
+  if (!canWriteWaterStationRecords('quality')) {
     return showAppAlert('You need sales write access to change water station records.', 'Access Denied');
   }
   const testDate = document.getElementById('waterQualityDate')?.value || '';
@@ -8493,7 +8551,7 @@ async function saveWaterQualityRecord(event) {
 }
 
 function toggleWaterQualityForm(show) {
-  if (!canWriteWaterStationRecords()) {
+  if (!canWriteWaterStationRecords('quality')) {
     return showAppAlert('You need sales write access to change water station records.', 'Access Denied');
   }
   const form = document.getElementById('waterQualityForm');
@@ -8512,7 +8570,7 @@ function toggleWaterQualityForm(show) {
 }
 
 async function updateWaterDeliveryStatus(recordId, status) {
-  if (!canWriteWaterStationRecords()) {
+  if (!canWriteWaterStationRecords('deliveries')) {
     return showAppAlert('You need sales write access to change water station records.', 'Access Denied');
   }
   const record = waterStationRecords.find(entry => entry.id === recordId && entry.type === 'delivery');
@@ -8572,7 +8630,7 @@ async function recordWaterSaleActivity(transaction) {
 }
 
 function startWaterRefillSale() {
-  if (!canWriteWaterStationRecords()) {
+  if (!canWriteWaterStationRecords('checkout')) {
     return showAppAlert('You need sales write access to record a refill sale.', 'Access Denied');
   }
   if (settings?.waterRefillingMode !== true) {
@@ -10144,6 +10202,10 @@ async function finalizePayment(isSplit = false) {
   const paymentMethod = document.getElementById('paymentMethod').value;
   const amountTendered = parseFloat(document.getElementById('amountTendered').value);
   const isDraft = document.getElementById('savePaymentAsDraft')?.checked === true;
+  if (settings?.waterRefillingMode === true && !isDraft && !canWriteWaterStationRecords('checkout')) {
+    await showAppAlert('You need Water Station checkout permission to complete a refill sale.', 'Permission Denied');
+    return;
+  }
   const totals = calculateTransactionTotals(currentOrder.items);
   const paymentSelect = document.getElementById('paymentCustomerSelect');
   const isCustomerSelected = paymentSelect && paymentSelect.value !== '';
@@ -16377,16 +16439,20 @@ function openStaffPermissionsModal(index) {
     { id: 'logoutAccount', label: 'Logout Account' }
   ];
 
-  const actions = ACTION_PERMISSION_TOKENS.map(id => ({
-    id,
-    label: id.replace('.', ' / ').replace(/\b\w/g, character => character.toUpperCase())
-  }));
+  const actions = ACTION_PERMISSION_TOKENS
+    .filter(id => !['waterstation.read', 'waterstation.write'].includes(id))
+    .map(id => ({
+      id,
+      label: id.split('.')
+        .map(part => part.replaceAll('_', ' ').replace(/\b\w/g, character => character.toUpperCase()))
+        .join(' / ')
+    }));
 
   const sectionAccess = [
     ['dashboard', 'Dashboard'], ['sales', 'Sales / Shop'], ['products', 'Products'],
     ['categories', 'Categories'], ['units', 'Units'], ['staff', 'Staff'],
     ['customers', 'Customers'], ['inventory', 'Inventory'], ['purchases', 'Purchase / Expense'], ['reports', 'Reports'],
-    ['audit', 'Audit Report'], ['settings', 'Settings'], ['invoices', 'Invoices']
+    ['audit', 'Audit Report'], ['settings', 'Settings'], ['invoices', 'Invoices'], ['waterstation', 'Water Station']
   ];
 
   container.innerHTML = `<strong style="grid-column:1/-1;">Sections</strong>${tabs.map(tab => `
@@ -16401,7 +16467,7 @@ function openStaffPermissionsModal(index) {
       <label style="cursor:pointer; display:flex; align-items:center; gap:8px;">
         <input type="checkbox" value="${id}.write" ${member.permissions?.includes(`${id}.write`) ? 'checked' : ''}> ${label} / Read &amp; Write
       </label>
-    `).join('')}<strong style="grid-column:1/-1; margin-top:8px;">Action Buttons</strong>${actions.map(action => `
+    `).join('')}<small style="grid-column:1/-1; color:var(--text-muted);">Water Station access can be granted separately from Sales. Once any Water Station permission is selected, only the Water Station grants below allow station actions; grant checkout, container, delivery, stock, quality, maintenance, and daily-close rights as needed.</small><strong style="grid-column:1/-1; margin-top:8px;">Action Buttons</strong>${actions.map(action => `
       <label style="cursor:pointer; display:flex; align-items:center; gap:8px;">
         <input type="checkbox" value="${action.id}" ${member.permissions?.includes(action.id) ? 'checked' : ''}>
         ${action.label}
@@ -22829,10 +22895,7 @@ function applyRolePermissions() {
       } else if (isShopAdmin) {
         btn.style.display = tabId === 'appAdminTab' ? 'none' : 'flex';
       } else {
-        btn.style.display = normalizedPermissions.includes(tabId) ? 'flex' : 'none';
-        const sectionKey = getSectionPermissionKey(tabId);
-        const hasSectionRead = sectionKey && (canPerformAction(`${sectionKey}.read`) || canPerformAction(`${sectionKey}.write`));
-        btn.style.display = normalizedPermissions.includes(tabId) || hasSectionRead ? 'flex' : 'none';
+        btn.style.display = canAccessSectionTab(tabId) ? 'flex' : 'none';
       }
     }
   });
@@ -22853,10 +22916,7 @@ function applyRolePermissions() {
     const adminBtn = document.getElementById('nav-app-admin-btn');
     if (adminBtn) showTab('appAdminTab', adminBtn);
   } else if (!isShopAdmin && !isAppAdmin && activeTab
-    && !normalizedPermissions.includes(activeTab.id)
-    && !(getSectionPermissionKey(activeTab.id)
-      && (canPerformAction(`${getSectionPermissionKey(activeTab.id)}.read`)
-        || canPerformAction(`${getSectionPermissionKey(activeTab.id)}.write`)))) {
+    && !canAccessSectionTab(activeTab.id)) {
     const targetTab = getFirstAllowedTab(currentUserRole, normalizedPermissions, 'menuTab');
     if (targetTab) {
       const targetBtn = nav.querySelector(`button[onclick*="${targetTab}"]`);

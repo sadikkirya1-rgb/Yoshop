@@ -1283,7 +1283,7 @@
               <div class="water-station-quick-action-grid" role="region" aria-label="Water station quick actions" tabindex="0">
                 <button type="button" class="water-station-quick-action" onclick="setWaterStationView('containers')"><span aria-hidden="true">♻</span><strong>Record containers</strong></button>
                 <button type="button" class="water-station-quick-action" onclick="setWaterStationView('deliveries')"><span aria-hidden="true">🚚</span><strong>Manage deliveries</strong></button>
-                <button type="button" class="water-station-quick-action" onclick="setWaterStationView('stock')"><span aria-hidden="true">📦</span><strong>Adjust station stock</strong></button>
+                <button type="button" class="water-station-quick-action" data-water-station-requires-inventory onclick="setWaterStationView('stock')"><span aria-hidden="true">📦</span><strong>Adjust station stock</strong></button>
                 <button type="button" class="water-station-quick-action" onclick="setWaterStationView('quality')"><span aria-hidden="true">🧪</span><strong>Log production</strong></button>
               </div>
             </div>
@@ -2309,7 +2309,7 @@
               </label>
             </div>
             <small class="u-fs-08 u-text-muted">Pharmacy inventory requires stock tracking, so it cannot be used with the service-only workflow. Controlled medicines and regulatory compliance workflows are not included; confirm current requirements with the relevant authorities.</small>
-            <small class="u-fs-08 u-text-muted">Production workflows are not currently available in the app; neither of these settings enables production tracking.</small>
+            <small class="u-fs-08 u-text-muted">Water Station mode includes basic production volume and quality logs. These are operational records, not water certification or a replacement for required testing.</small>
             <div class="dashboard-card-settings">
               <h4>Dashboard Cards</h4>
               <label class="dashboard-card-setting-option dashboard-card-setting-all">

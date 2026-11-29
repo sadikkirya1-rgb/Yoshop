@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_PERMISSION_TOKENS, normalizePermissions, hasPermission, canModifyTransaction, getEffectivePermissions, getFirstAllowedTab, ACTION_PERMISSION_TOKENS } from '../permission-utils.mjs';
+import { DEFAULT_PERMISSION_TOKENS, normalizePermissions, hasPermission, canModifyTransaction, canAccessWaterStationWorkspace, canWriteWaterStationAction, getEffectivePermissions, getFirstAllowedTab, ACTION_PERMISSION_TOKENS } from '../permission-utils.mjs';
 
 test('normalizePermissions collapses duplicates and filters empty values', () => {
   assert.deepEqual(normalizePermissions(['menuTab', '', 'menuTab', 'reportsTab']), ['menuTab', 'reportsTab']);
@@ -35,6 +35,35 @@ test('action permission tokens support section-specific staff actions', () => {
   assert.ok(ACTION_PERMISSION_TOKENS.includes('sales.edit'));
   assert.equal(hasPermission('staff', ['sales.edit'], 'sales.edit'), true);
   assert.equal(hasPermission('staff', ['sales.edit'], 'sales.delete'), false);
+});
+
+test('water station permissions expose separately restrictable section actions', () => {
+  for (const permission of [
+    'waterstation.read',
+    'waterstation.write',
+    'waterstation.checkout.write',
+    'waterstation.containers.write',
+    'waterstation.deliveries.write',
+    'waterstation.stock.write',
+    'waterstation.quality.write',
+    'waterstation.maintenance.write',
+    'waterstation.daily_close.write'
+  ]) {
+    assert.ok(ACTION_PERMISSION_TOKENS.includes(permission));
+    assert.equal(hasPermission('staff', [permission], permission), true);
+  }
+  assert.equal(getFirstAllowedTab('staff', ['waterstation.read']), 'waterStationTab');
+});
+
+test('water station-specific grants override broad Sales access for station actions', () => {
+  assert.equal(canAccessWaterStationWorkspace('staff', ['waterstation.read']), true);
+  assert.equal(canAccessWaterStationWorkspace('staff', ['sales.write', 'waterstation.read']), true);
+  assert.equal(canWriteWaterStationAction('staff', ['sales.write'], 'containers'), true);
+  assert.equal(canWriteWaterStationAction('staff', ['sales.write', 'waterstation.read'], 'containers'), false);
+  assert.equal(canWriteWaterStationAction('staff', ['sales.write', 'waterstation.containers.write'], 'containers'), true);
+  assert.equal(canWriteWaterStationAction('staff', ['waterstation.containers.write'], 'deliveries'), false);
+  assert.equal(canWriteWaterStationAction('staff', ['waterstation.write'], 'daily_close'), true);
+  assert.equal(canWriteWaterStationAction('shopAdmin', [], 'daily_close'), true);
 });
 
 test('invoice adjustment is a distinct action and invoice write implies it', () => {

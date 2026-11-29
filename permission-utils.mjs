@@ -27,6 +27,10 @@ const DEFAULT_PERMISSION_TOKENS = [
 const ACTION_PERMISSION_TOKENS = [
   'dashboard.read', 'dashboard.write',
   'sales.read', 'sales.write',
+  'waterstation.read', 'waterstation.write',
+  'waterstation.checkout.write', 'waterstation.containers.write',
+  'waterstation.deliveries.write', 'waterstation.stock.write',
+  'waterstation.quality.write', 'waterstation.maintenance.write', 'waterstation.daily_close.write',
   'products.read', 'products.write',
   'categories.read', 'categories.write',
   'units.read', 'units.write',
@@ -153,6 +157,39 @@ function canModifyTransaction(role, permissions = [], options = {}) {
   return ownsTransaction && withinEditWindow;
 }
 
+function hasWaterStationSpecificPermissions(permissions = []) {
+  return normalizePermissions(permissions).some(permission => permission.startsWith('waterstation.'));
+}
+
+function canAccessWaterStationWorkspace(role, permissions = []) {
+  const normalizedRole = normalizeRole(role);
+  if (normalizedRole === 'appAdmin' || normalizedRole === 'shopAdmin') return true;
+  const normalizedPermissions = normalizePermissions(permissions);
+  if (hasWaterStationSpecificPermissions(normalizedPermissions)) {
+    return hasPermission(role, normalizedPermissions, 'waterstation.read')
+      || hasPermission(role, normalizedPermissions, 'waterstation.write')
+      || normalizedPermissions.some(permission => (
+        permission.startsWith('waterstation.') && permission.endsWith('.write')
+      ));
+  }
+  return hasPermission(role, normalizedPermissions, 'sales.read')
+    || hasPermission(role, normalizedPermissions, 'sales.write')
+    || normalizedPermissions.includes('menuTab')
+    || normalizedPermissions.includes('transactionsTab')
+    || normalizedPermissions.includes('waterStationTab');
+}
+
+function canWriteWaterStationAction(role, permissions = [], action = '') {
+  const normalizedRole = normalizeRole(role);
+  if (normalizedRole === 'appAdmin' || normalizedRole === 'shopAdmin') return true;
+  const normalizedPermissions = normalizePermissions(permissions);
+  if (hasWaterStationSpecificPermissions(normalizedPermissions)) {
+    return hasPermission(role, normalizedPermissions, 'waterstation.write')
+      || hasPermission(role, normalizedPermissions, `waterstation.${action}.write`);
+  }
+  return hasPermission(role, normalizedPermissions, 'sales.write');
+}
+
 function getEffectivePermissions(role, permissions = []) {
   const normalizedRole = normalizeRole(role);
   if (normalizedRole === 'appAdmin' || normalizedRole === 'shopAdmin') return [];
@@ -169,6 +206,7 @@ function getFirstAllowedTab(role, permissions = [], fallback = 'menuTab') {
     units: 'unitTab', staff: 'staffTab', customers: 'customerTab', inventory: 'stockTab',
     purchase: 'purchaseTab', purchases: 'purchaseTab', expense: 'purchaseTab', expenses: 'purchaseTab',
     reports: 'reportsTab', audit: 'auditReportTab', auditreport: 'auditReportTab',
+    waterstation: 'waterStationTab',
     settings: 'settingsTab', kioskmenu: 'kioskMenuTab', invoice: 'invoicesTab', invoices: 'invoicesTab'
   };
   const directTab = normalizedPermissions.find(permission => permission.endsWith('Tab'));
@@ -184,6 +222,9 @@ export {
   normalizePermissions,
   hasPermission,
   canModifyTransaction,
+  hasWaterStationSpecificPermissions,
+  canAccessWaterStationWorkspace,
+  canWriteWaterStationAction,
   getEffectivePermissions,
   getFirstAllowedTab
 };
