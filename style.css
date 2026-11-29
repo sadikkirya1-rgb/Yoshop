@@ -7287,6 +7287,104 @@ body.dark-mode #reportOutput table tfoot tr {
   gap: 4px;
 }
 
+#waterStationTab .water-station-sales-report > .water-station-view-heading p {
+  margin: 5px 0 0;
+  color: color-mix(in srgb, var(--text) 65%, transparent);
+  font-size: 0.82rem;
+}
+
+#waterStationTab .water-station-report-tables {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+#waterStationTab .water-station-report-tables h5 {
+  margin: 0 0 8px;
+  font-size: 0.82rem;
+}
+
+#waterStationTab .water-station-report-tables .table-excel,
+#waterStationTab .water-daily-close .table-excel {
+  min-width: 620px;
+}
+
+#waterStationTab .water-station-maintenance-notice {
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, #dc3545 35%, var(--border-color));
+  border-radius: 8px;
+  background: color-mix(in srgb, #dc3545 8%, var(--card));
+  color: #b42332;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+#waterStationTab .water-maintenance-overdue td:nth-child(4),
+#waterStationTab .water-maintenance-due_soon td:nth-child(4) {
+  color: #b42332;
+  font-weight: 700;
+}
+
+#waterStationTab .water-daily-close-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+#waterStationTab .water-daily-close-fields > label {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+  color: color-mix(in srgb, var(--text) 78%, transparent);
+  font-size: 0.78rem;
+  font-weight: 650;
+}
+
+#waterStationTab .water-daily-close-fields > .water-daily-close-note {
+  grid-column: span 2;
+}
+
+#waterStationTab .water-daily-close-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+}
+
+#waterStationTab .water-daily-close-checks > label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.8rem;
+}
+
+.payment-water-deposit-summary {
+  margin: -10px 0 12px;
+  color: var(--station-accent, #087f8c);
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+@media (max-width: 760px) {
+  #waterStationTab .water-station-report-tables {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #waterStationTab .water-daily-close-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 520px) {
+  #waterStationTab .water-daily-close-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #waterStationTab .water-daily-close-fields > .water-daily-close-note {
+    grid-column: auto;
+  }
+}
+
 @media (max-width: 900px) {
   #waterStationTab .water-station-quick-action-grid {
     gap: 8px;

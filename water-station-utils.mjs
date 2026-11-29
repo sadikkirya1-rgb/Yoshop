@@ -36,6 +36,15 @@ export function getWaterStationInvoiceDetails(transaction = {}) {
     rows.push(['Containers returned', containersReturned.toLocaleString()]);
   }
 
+  const depositCharged = Number(details.depositCharged || 0);
+  const depositRefunded = Number(details.depositRefunded || 0);
+  if (Number.isFinite(depositCharged) && depositCharged > 0) {
+    rows.push(['Container deposit charged', depositCharged.toLocaleString()]);
+  }
+  if (Number.isFinite(depositRefunded) && depositRefunded > 0) {
+    rows.push(['Container deposit refunded', depositRefunded.toLocaleString()]);
+  }
+
   if (details.isDelivery === true) {
     rows.push(['Delivery', 'Yes']);
     if (typeof details.deliveryAddress === 'string' && details.deliveryAddress.trim()) {
@@ -59,12 +68,119 @@ function parseLocalDate(value) {
   return date;
 }
 
+function getLocalDateKey(value) {
+  const date = getRecordDate(value);
+  if (!date || !Number.isFinite(date.getTime())) return '';
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
 function getRecordDate(value) {
   if (value && typeof value.toDate === 'function') return value.toDate();
   if (value && Number.isFinite(value.seconds)) return new Date(value.seconds * 1000);
   if (value instanceof Date) return value;
   if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return parseLocalDate(value);
   return value == null ? null : new Date(value);
+}
+
+export function calculateWaterSalesReport(transactions = [], filter = {}, now = new Date()) {
+  const filteredTransactions = filterWaterStationRecordsByDate(
+    (Array.isArray(transactions) ? transactions : []).filter(transaction => (
+      transaction?.waterStation && !['draft', 'cancelled', 'canceled', 'void'].includes(
+        String(transaction.orderStatus || transaction.status || '').toLowerCase()
+      )
+    )),
+    filter,
+    now
+  );
+  const daily = new Map();
+  const products = new Map();
+  let litresSold = 0;
+  let revenue = 0;
+
+  filteredTransactions.forEach(transaction => {
+    const details = transaction.waterStation;
+    const litres = Number(details.volumeLitres || 0);
+    const charged = Number(details.depositCharged || 0);
+    const refunded = Number(details.depositRefunded || 0);
+    const saleRevenue = Number.isFinite(Number(details.saleAmount))
+      ? Number(details.saleAmount)
+      : Number(transaction.total || 0) - charged + refunded;
+    const day = getLocalDateKey(transaction.date || transaction.createdAt);
+    litresSold += Number.isFinite(litres) ? litres : 0;
+    revenue += Number.isFinite(saleRevenue) ? saleRevenue : 0;
+
+    if (day) {
+      const currentDay = daily.get(day) || { date: day, sales: 0, litres: 0, revenue: 0 };
+      currentDay.sales += 1;
+      currentDay.litres += Number.isFinite(litres) ? litres : 0;
+      currentDay.revenue += Number.isFinite(saleRevenue) ? saleRevenue : 0;
+      daily.set(day, currentDay);
+    }
+
+    (Array.isArray(transaction.items) ? transaction.items : []).forEach(item => {
+      const name = String(item?.name || item?.productName || 'Unnamed item').trim();
+      const quantity = Number(item?.qty || item?.quantity || 0);
+      if (!Number.isFinite(quantity) || quantity <= 0) return;
+      const price = Number(item?.basePrice ?? item?.price ?? item?.unitPrice ?? 0);
+      const discount = Math.max(0, Number(item?.discountAmount || 0));
+      const currentProduct = products.get(name) || { name, quantity: 0, revenue: 0 };
+      currentProduct.quantity += quantity;
+      currentProduct.revenue += Number.isFinite(price) ? Math.max(0, quantity * price - discount) : 0;
+      products.set(name, currentProduct);
+    });
+  });
+
+  return {
+    sales: filteredTransactions.length,
+    litresSold,
+    revenue,
+    averagePricePerLitre: litresSold > 0 ? revenue / litresSold : 0,
+    daily: [...daily.values()].sort((left, right) => right.date.localeCompare(left.date)),
+    products: [...products.values()].sort((left, right) => right.revenue - left.revenue)
+  };
+}
+
+export function calculateWaterSaleTotal(saleTotal, depositCharged = 0, depositRefunded = 0) {
+  const amounts = [saleTotal, depositCharged, depositRefunded].map(Number);
+  if (amounts.some(amount => !Number.isFinite(amount) || amount < 0)) {
+    throw new RangeError('Water sale amounts must be finite and non-negative.');
+  }
+  const [baseSaleTotal, charged, refunded] = amounts;
+  return {
+    total: Math.max(0, baseSaleTotal + charged - refunded),
+    refundExceedsSale: refunded > baseSaleTotal
+  };
+}
+
+export function getWaterMaintenanceStatus(record = {}, now = new Date()) {
+  if (record.completed === true) return 'completed';
+  const dueDate = parseLocalDate(record.nextDueDate || record.dueDate);
+  if (!dueDate) return 'unscheduled';
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (dueDate < today) return 'overdue';
+  const warningDate = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 7);
+  return dueDate <= warningDate ? 'due_soon' : 'scheduled';
+}
+
+export function calculateWaterDailyCloseTotals(transactions = [], date, now = new Date()) {
+  const targetDate = parseLocalDate(date);
+  if (!targetDate) return { cash: 0, mobile: 0, other: 0 };
+  const targetKey = getLocalDateKey(targetDate);
+  return (Array.isArray(transactions) ? transactions : []).reduce((totals, transaction) => {
+    if (!transaction || transaction.deleted === true
+      || ['draft', 'cancelled', 'canceled', 'void'].includes(String(transaction.orderStatus || transaction.status || '').toLowerCase())
+      || getLocalDateKey(transaction.date || transaction.createdAt) !== targetKey) {
+      return totals;
+    }
+    const total = Math.max(0, Number(transaction.total || 0));
+    const paid = Math.max(0, Number(transaction.amountPaid || 0));
+    const collected = Math.min(total, paid);
+    const method = String(transaction.paymentMethod || '').toLowerCase();
+    if (method.includes('cash')) totals.cash += collected;
+    else if (method.includes('mobile') || method.includes('mtn') || method.includes('airtel')) totals.mobile += collected;
+    else totals.other += collected;
+    return totals;
+  }, { cash: 0, mobile: 0, other: 0 });
 }
 
 export function filterWaterStationRecordsByDate(records = [], filter = {}, now = new Date()) {

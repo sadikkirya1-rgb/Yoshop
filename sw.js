@@ -1,4 +1,4 @@
-const CACHE_NAME = 'yoshop-v116';
+const CACHE_NAME = 'yoshop-v117';
 
 const APP_SHELL_URLS = [
   '/',

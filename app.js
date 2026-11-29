@@ -25,7 +25,7 @@ import { APP_STORAGE_KEYS_TO_CLEAR, getAppResetState, persistResetGuard, readRes
 import { groupCustomersByCompany, normalizeCompanyName } from './customer-company-utils.mjs';
 import { BUILT_IN_CUSTOMER_QUICK_MESSAGES, resolveCustomerQuickMessage } from './customer-message-utils.mjs';
 import { buildInvoiceListItems, mergeTransactionsPreservingDuplicates, deduplicateTransactions, getTransactionDuplicateKey, summarizeDebtInvoices, filterInvoiceRowsByStatus, filterInvoiceRowsBySalesBy, filterInvoiceRowsBySearch, calculateTotalExpenses, calculateTotalWastageLoss, calculatePurchaseAmount, summarizePurchaseImpact, calculateDashboardRevenueMetrics, calculateInvoicePaymentSummary, calculateDashboardPaymentMethodTotals, calculateInternalFundsAvailability, reverseLastInvoiceAdjustment, INVOICE_ROWS_PER_PAGE, paginateInvoiceItems, calculateInvoiceItemQuantityDeltas, retainTransactionsOutsideDateRange, getTransactionsForCustomer, calculateCustomerTotalPaid, reconcileCustomerTransactionReferences as reconcileCustomerTransactionRecords, isInvoiceVisibleToStaff, normalizeInvoiceHiddenStaffIds } from './invoice-utils.mjs';
-import { calculateWaterContainerBalances, filterWaterStationRecordsByDate, getWaterStationInventoryItems, getWaterStationInvoiceDetails, mergeWaterStationRecords, summarizeWaterStation } from './water-station-utils.mjs';
+import { calculateWaterContainerBalances, calculateWaterDailyCloseTotals, calculateWaterSaleTotal, calculateWaterSalesReport, filterWaterStationRecordsByDate, getWaterMaintenanceStatus, getWaterStationInventoryItems, getWaterStationInvoiceDetails, mergeWaterStationRecords, summarizeWaterStation } from './water-station-utils.mjs';
 import { allocatePharmacyBatches, getPharmacyAvailableStock, getPharmacyPrescriptionErrors, receivePharmacyBatch, removePharmacyBatches, restorePharmacyBatchAllocations, sumPharmacyBatchStock } from './pharmacy-utils.mjs';
 
 // Your web app's Firebase configuration
@@ -6627,9 +6627,14 @@ window.saveWaterDelivery = saveWaterDelivery;
 window.toggleWaterDeliveryForm = toggleWaterDeliveryForm;
 window.saveWaterStockAdjustment = saveWaterStockAdjustment;
 window.toggleWaterStockAdjustmentForm = toggleWaterStockAdjustmentForm;
+window.saveWaterStockUsage = saveWaterStockUsage;
+window.toggleWaterStockUsageForm = toggleWaterStockUsageForm;
 window.openMainStockForWaterStation = openMainStockForWaterStation;
 window.saveWaterQualityRecord = saveWaterQualityRecord;
 window.toggleWaterQualityForm = toggleWaterQualityForm;
+window.saveWaterMaintenanceRecord = saveWaterMaintenanceRecord;
+window.toggleWaterMaintenanceForm = toggleWaterMaintenanceForm;
+window.saveWaterDailyClose = saveWaterDailyClose;
 window.updateWaterDeliveryStatus = updateWaterDeliveryStatus;
 window.startWaterRefillSale = startWaterRefillSale;
 window.setWaterStationView = setWaterStationView;
@@ -7555,10 +7560,16 @@ function applyWaterStationPermissions() {
   if (qualityAddButton) qualityAddButton.disabled = !canWrite;
   const stockAddButton = document.getElementById('waterStockAddButton');
   if (stockAddButton) stockAddButton.disabled = !canWriteWaterStationInventory();
+  const stockUsageButton = document.getElementById('waterStockUsageOpenButton');
+  if (stockUsageButton) stockUsageButton.disabled = !canWriteWaterStationInventory();
   const stockOpenButton = document.getElementById('waterStockOpenButton');
   if (stockOpenButton) stockOpenButton.disabled = !canAccessWaterStationInventory();
   section?.querySelectorAll('#waterStockAdjustmentForm input, #waterStockAdjustmentForm select, #waterStockAdjustmentForm textarea, #waterStockAdjustmentForm button')
     .forEach(control => { control.disabled = !canWriteWaterStationInventory(); });
+  section?.querySelectorAll('#waterStockUsageForm input, #waterStockUsageForm select, #waterStockUsageForm textarea, #waterStockUsageForm button')
+    .forEach(control => { control.disabled = !canWriteWaterStationInventory(); });
+  const maintenanceAddButton = document.getElementById('waterMaintenanceAddButton');
+  if (maintenanceAddButton) maintenanceAddButton.disabled = !canWriteWaterStationRecords();
 }
 
 function toggleWaterSaleDeliveryFields() {
@@ -7633,6 +7644,13 @@ function getWaterStationRecordDescription(record = {}) {
       return `${record.itemName}: ${Number(record.quantityDelta || 0) > 0 ? '+' : ''}${Number(record.quantityDelta || 0)} ${record.unit || 'units'}${record.note ? ` • ${record.note}` : ''}`;
     case 'water_quality':
       return `${record.batchReference ? `Batch ${record.batchReference} • ` : ''}${Number(record.productionLitres || 0)} L produced • pH ${record.ph ?? '—'} • TDS ${record.tdsPpm ?? '—'} ppm${record.notes ? ` • ${record.notes}` : ''}`;
+    case 'stock_usage':
+    case 'stock_wastage':
+      return `${record.itemName}: ${Number(record.quantity || 0)} ${record.unit || 'units'}${record.note ? ` • ${record.note}` : ''}`;
+    case 'maintenance':
+      return `${record.equipment || 'Equipment'} • next due ${record.nextDueDate || '—'}${record.notes ? ` • ${record.notes}` : ''}`;
+    case 'daily_close':
+      return `${record.closeDate || '—'} • cash variance ${formatCurrency(Number(record.countedCash || 0) - Number(record.expectedCash || 0))} • Mobile Money variance ${formatCurrency(Number(record.countedMobile || 0) - Number(record.expectedMobile || 0))}`;
     default:
       return record.note || 'Station activity';
   }
@@ -7644,7 +7662,11 @@ function getWaterStationRecordTypeLabel(type = '') {
     delivery: 'Delivery',
     container_movement: 'Container / deposit',
     stock_adjustment: 'Stock adjustment',
-    water_quality: 'Quality / production'
+    stock_usage: 'Production stock usage',
+    stock_wastage: 'Stock wastage / loss',
+    water_quality: 'Quality / production',
+    maintenance: 'Maintenance',
+    daily_close: 'Daily close'
   })[type] || 'Station activity';
 }
 
@@ -7844,6 +7866,8 @@ function renderWaterStationPanel() {
   const containerBalances = calculateWaterContainerBalances(filteredRecords);
   const deliveries = filteredRecords.filter(record => record.type === 'delivery');
   const qualityRecords = filteredRecords.filter(record => record.type === 'water_quality');
+  const maintenanceRecords = activeRecords.filter(record => record.type === 'maintenance');
+  const dailyCloseRecords = activeRecords.filter(record => record.type === 'daily_close');
   const stockMovements = filterWaterStationRecordsByDate(restockHistory, waterStationDateFilter)
     .filter(record => Number.isFinite(Number(record.adjustment)) && Number(record.adjustment) !== 0);
   const stockItemsAffected = new Set(stockMovements.map(record => (
@@ -8006,6 +8030,78 @@ function renderWaterStationPanel() {
         <td>${escapeHtml(record.notes || '—')}</td>
       </tr>`;
     }).join('') : '<tr><td colspan="7">No production or quality records yet.</td></tr>';
+  }
+  const stockUsageSelect = document.getElementById('waterStockUsageItem');
+  if (stockUsageSelect) {
+    const selected = stockUsageSelect.value;
+    stockUsageSelect.innerHTML = `<option value="">Select a Main Stock item</option>${getWaterStationInventoryItems(menu).map(item => {
+      const index = menu.indexOf(item);
+      return `<option value="${index}">${escapeHtml(item.name || 'Unnamed item')} (${escapeHtml(item.unit || 'N/A')})</option>`;
+    }).join('')}`;
+    if ([...stockUsageSelect.options].some(option => option.value === selected)) stockUsageSelect.value = selected;
+  }
+  const maintenanceBody = document.getElementById('waterMaintenanceRecordsBody');
+  const maintenanceNotice = document.getElementById('waterMaintenanceNotice');
+  if (maintenanceBody) {
+    const sortedMaintenance = [...maintenanceRecords].sort((left, right) => String(left.nextDueDate || '').localeCompare(String(right.nextDueDate || '')));
+    maintenanceBody.innerHTML = sortedMaintenance.length ? sortedMaintenance.map(record => {
+      const status = getWaterMaintenanceStatus(record);
+      const statusLabels = { overdue: 'Overdue', due_soon: 'Due within 7 days', scheduled: 'Scheduled', completed: 'Completed', unscheduled: 'No due date' };
+      return `<tr class="water-maintenance-${status}">
+        <td>${escapeHtml(record.equipment || 'Equipment')}</td>
+        <td>${escapeHtml(record.serviceDate || '—')}</td>
+        <td>${escapeHtml(record.nextDueDate || '—')}</td>
+        <td>${escapeHtml(statusLabels[status])}</td>
+        <td>${escapeHtml(record.notes || '—')}</td>
+      </tr>`;
+    }).join('') : '<tr><td colspan="5">No maintenance scheduled yet.</td></tr>';
+  }
+  if (maintenanceNotice) {
+    const dueRecords = maintenanceRecords.filter(record => ['overdue', 'due_soon'].includes(getWaterMaintenanceStatus(record)));
+    maintenanceNotice.hidden = dueRecords.length === 0;
+    maintenanceNotice.textContent = dueRecords.length
+      ? `${dueRecords.filter(record => getWaterMaintenanceStatus(record) === 'overdue').length} overdue and ${dueRecords.filter(record => getWaterMaintenanceStatus(record) === 'due_soon').length} due within 7 days.`
+      : '';
+  }
+  const salesReport = calculateWaterSalesReport(transactions, waterStationDateFilter);
+  renderWaterStationSectionSummary('waterSalesReportSummary', [
+    { icon: '🧾', value: salesReport.sales.toLocaleString(), label: 'Refill sales' },
+    { icon: '💧', value: `${salesReport.litresSold.toLocaleString()} L`, label: 'Litres sold' },
+    { icon: '💰', value: formatCurrency(salesReport.revenue), label: 'Revenue, excluding deposits' },
+    { icon: '↗', value: formatCurrency(salesReport.averagePricePerLitre), label: 'Revenue per litre' }
+  ]);
+  const dailySalesBody = document.getElementById('waterSalesDailyBody');
+  if (dailySalesBody) {
+    dailySalesBody.innerHTML = salesReport.daily.length ? salesReport.daily.map(day => `
+      <tr><td>${escapeHtml(day.date)}</td><td>${day.sales.toLocaleString()}</td><td>${day.litres.toLocaleString()}</td><td>${escapeHtml(formatCurrency(day.revenue))}</td></tr>
+    `).join('') : '<tr><td colspan="4">No refill sales in this date range.</td></tr>';
+  }
+  const productSalesBody = document.getElementById('waterSalesProductsBody');
+  if (productSalesBody) {
+    productSalesBody.innerHTML = salesReport.products.length ? salesReport.products.map(product => `
+      <tr><td>${escapeHtml(product.name)}</td><td>${product.quantity.toLocaleString()}</td><td>${escapeHtml(formatCurrency(product.revenue))}</td></tr>
+    `).join('') : '<tr><td colspan="3">No product sales in this date range.</td></tr>';
+  }
+  const dailyCloseDate = document.getElementById('waterDailyCloseDate');
+  if (dailyCloseDate && !dailyCloseDate.value) dailyCloseDate.value = getLocalDateInputValue();
+  if (dailyCloseDate) dailyCloseDate.onchange = () => renderWaterStationPanel();
+  const closeDate = dailyCloseDate?.value || getLocalDateInputValue();
+  const expectedClose = calculateWaterDailyCloseTotals(
+    transactions.filter(transaction => transaction?.waterStation),
+    closeDate
+  );
+  const expectedCash = document.getElementById('waterDailyExpectedCash');
+  const expectedMobile = document.getElementById('waterDailyExpectedMobile');
+  const expectedOther = document.getElementById('waterDailyExpectedOther');
+  if (expectedCash) expectedCash.value = formatCurrency(expectedClose.cash);
+  if (expectedMobile) expectedMobile.value = formatCurrency(expectedClose.mobile);
+  if (expectedOther) expectedOther.value = formatCurrency(expectedClose.other);
+  const closeHistory = document.getElementById('waterDailyCloseHistory');
+  if (closeHistory) {
+    const sortedCloseRecords = [...dailyCloseRecords].sort((left, right) => String(right.closeDate || '').localeCompare(String(left.closeDate || '')));
+    closeHistory.innerHTML = `<table class="table-excel"><thead><tr><th>Date</th><th>Cash variance</th><th>Mobile variance</th><th>Card / other variance</th><th>Containers</th><th>Status</th></tr></thead><tbody>${sortedCloseRecords.length ? sortedCloseRecords.map(record => `
+      <tr><td>${escapeHtml(record.closeDate || '—')}</td><td>${escapeHtml(formatCurrency(Number(record.countedCash || 0) - Number(record.expectedCash || 0)))}</td><td>${escapeHtml(formatCurrency(Number(record.countedMobile || 0) - Number(record.expectedMobile || 0)))}</td><td>${escapeHtml(formatCurrency(Number(record.countedOther || 0) - Number(record.expectedOther || 0)))}</td><td>${Number(record.containerCount || 0).toLocaleString()}</td><td>${escapeHtml(record.syncStatus === 'synced' ? 'Synced' : 'Pending sync')}</td></tr>
+    `).join('') : '<tr><td colspan="6">No daily closes recorded.</td></tr>'}</tbody></table>`;
   }
   applyWaterStationPermissions();
 }
@@ -8184,6 +8280,68 @@ function populateWaterStationStockSelect() {
   if ([...select.options].some(option => option.value === selected)) select.value = selected;
 }
 
+async function saveWaterStockUsage(event) {
+  event?.preventDefault();
+  if (!canWriteWaterStationInventory()) {
+    return showAppAlert('You need inventory write access to change Main Stock.', 'Access Denied');
+  }
+  const index = Number(document.getElementById('waterStockUsageItem')?.value);
+  const item = Number.isInteger(index) ? menu[index] : null;
+  const quantity = Number(document.getElementById('waterStockUsageQuantity')?.value);
+  const usageType = document.getElementById('waterStockUsageType')?.value || 'usage';
+  const note = document.getElementById('waterStockUsageNote')?.value.trim() || '';
+  if (!item || item.stock === undefined || !Number.isFinite(quantity) || quantity <= 0
+    || !['usage', 'wastage'].includes(usageType)) {
+    return showAppAlert('Select a tracked Main Stock item and enter a positive quantity.', 'Invalid Stock Record');
+  }
+  const currentStock = Number(calculateDishStock(item, true));
+  if (!Number.isFinite(currentStock) || quantity > currentStock) {
+    return showAppAlert('The quantity exceeds available Main Stock. Check the balance and try again.', 'Insufficient Stock');
+  }
+
+  document.getElementById('stockItemIndex').value = String(index);
+  document.getElementById('newStockValue').value = String(currentStock - quantity);
+  document.getElementById('stockItemLowStockThreshold').value = item.lowStockThreshold === undefined
+    ? ''
+    : String(item.lowStockThreshold);
+  const saved = await saveStockAdjustment({
+    note: `Water station ${usageType === 'usage' ? 'production usage' : 'wastage'}${note ? `: ${note}` : ''}`
+  });
+  if (saved !== true) return;
+  document.getElementById('waterStockUsageItem').value = '';
+  document.getElementById('waterStockUsageQuantity').value = '';
+  document.getElementById('waterStockUsageNote').value = '';
+  toggleWaterStockUsageForm(false);
+  try {
+    await saveWaterStationRecord({
+      type: usageType === 'usage' ? 'stock_usage' : 'stock_wastage',
+      itemId: item.id || item.recordId || null,
+      itemName: item.name,
+      unit: item.unit || 'units',
+      quantity,
+      note
+    });
+  } catch (error) {
+    console.error('[WATER] Stock was adjusted, but usage activity could not be queued:', error);
+    await showAppAlert(`Main Stock was updated, but the station activity record could not be queued: ${error.message}`, 'Station Log Warning');
+  }
+}
+
+function toggleWaterStockUsageForm(show) {
+  if (!canWriteWaterStationInventory()) {
+    return showAppAlert('You need inventory write access to change Main Stock.', 'Access Denied');
+  }
+  const form = document.getElementById('waterStockUsageForm');
+  const button = document.getElementById('waterStockUsageOpenButton');
+  if (!form || !button) return;
+  const shouldShow = typeof show === 'boolean' ? show : form.hidden;
+  form.hidden = !shouldShow;
+  button.setAttribute('aria-expanded', String(shouldShow));
+  button.textContent = shouldShow ? 'Close form' : '+ Record usage / loss';
+  if (shouldShow) document.getElementById('waterStockUsageItem')?.focus();
+  else button.focus();
+}
+
 function openMainStockForWaterStation() {
   if (!canAccessWaterStationInventory()) {
     return showAppAlert('You need inventory access to open Main Stock.', 'Access Denied');
@@ -8191,6 +8349,103 @@ function openMainStockForWaterStation() {
   const stockTabButton = document.querySelector('nav button[onclick*="stockTab"]');
   showTab('stockTab', stockTabButton);
   if (canWriteWaterStationInventory()) toggleNewStockItemForm(true);
+}
+
+async function saveWaterMaintenanceRecord(event) {
+  event?.preventDefault();
+  if (!canWriteWaterStationRecords()) {
+    return showAppAlert('You need sales write access to change water station records.', 'Access Denied');
+  }
+  const equipment = document.getElementById('waterMaintenanceEquipment')?.value.trim() || '';
+  const serviceDate = document.getElementById('waterMaintenanceServiceDate')?.value || '';
+  const nextDueDate = document.getElementById('waterMaintenanceDueDate')?.value || '';
+  if (!equipment || !serviceDate || !nextDueDate || nextDueDate < serviceDate) {
+    return showAppAlert('Enter the equipment, service date, and a next due date on or after the service date.', 'Invalid Maintenance Schedule');
+  }
+  try {
+    await saveWaterStationRecord({
+      id: `water-maintenance-${encodeURIComponent(equipment.toLowerCase())}`,
+      type: 'maintenance',
+      equipment,
+      serviceDate,
+      nextDueDate,
+      notes: document.getElementById('waterMaintenanceNotes')?.value.trim() || ''
+    });
+    ['waterMaintenanceEquipment', 'waterMaintenanceServiceDate', 'waterMaintenanceDueDate', 'waterMaintenanceNotes']
+      .forEach(id => { document.getElementById(id).value = ''; });
+    toggleWaterMaintenanceForm(false);
+  } catch (error) {
+    console.error('[WATER] Maintenance record saved locally but cloud queueing failed:', error);
+    await showAppAlert(`Maintenance record could not be queued for cloud sync: ${error.message}`, 'Sync Queue Error');
+  }
+}
+
+function toggleWaterMaintenanceForm(show) {
+  if (!canWriteWaterStationRecords()) {
+    return showAppAlert('You need sales write access to change water station records.', 'Access Denied');
+  }
+  const form = document.getElementById('waterMaintenanceForm');
+  const button = document.getElementById('waterMaintenanceAddButton');
+  if (!form || !button) return;
+  const shouldShow = typeof show === 'boolean' ? show : form.hidden;
+  form.hidden = !shouldShow;
+  button.setAttribute('aria-expanded', String(shouldShow));
+  button.textContent = shouldShow ? 'Close form' : '+ Schedule maintenance';
+  if (shouldShow) document.getElementById('waterMaintenanceEquipment')?.focus();
+  else button.focus();
+}
+
+async function saveWaterDailyClose(event) {
+  event?.preventDefault();
+  if (!canWriteWaterStationRecords()) {
+    return showAppAlert('You need sales write access to save a daily close.', 'Access Denied');
+  }
+  const closeDate = document.getElementById('waterDailyCloseDate')?.value || '';
+  const countedCash = Number(document.getElementById('waterDailyCountedCash')?.value);
+  const countedMobile = Number(document.getElementById('waterDailyCountedMobile')?.value);
+  const countedOther = Number(document.getElementById('waterDailyCountedOther')?.value);
+  const containerCount = Number(document.getElementById('waterDailyContainerCount')?.value);
+  const note = document.getElementById('waterDailyCloseNote')?.value.trim() || '';
+  const checksComplete = ['waterDailyContainersChecked', 'waterDailyStockChecked', 'waterDailyDeliveriesChecked']
+    .every(id => document.getElementById(id)?.checked === true);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(closeDate)
+    || !Number.isFinite(countedCash) || countedCash < 0
+    || !Number.isFinite(countedMobile) || countedMobile < 0
+    || !Number.isFinite(countedOther) || countedOther < 0
+    || !Number.isInteger(containerCount) || containerCount < 0
+    || !checksComplete) {
+    return showAppAlert('Enter valid counted amounts and container count, and complete all close checks.', 'Incomplete Daily Close');
+  }
+  const expected = calculateWaterDailyCloseTotals(
+    transactions.filter(transaction => transaction?.waterStation),
+    closeDate
+  );
+  try {
+    await saveWaterStationRecord({
+      id: `water-daily-close-${closeDate}`,
+      type: 'daily_close',
+      closeDate,
+      expectedCash: expected.cash,
+      countedCash,
+      expectedMobile: expected.mobile,
+      countedMobile,
+      expectedOther: expected.other,
+      countedOther,
+      containerCount,
+      checks: { containers: true, stock: true, deliveries: true },
+      note
+    });
+    document.getElementById('waterDailyCountedCash').value = '';
+    document.getElementById('waterDailyCountedMobile').value = '';
+    document.getElementById('waterDailyCountedOther').value = '';
+    document.getElementById('waterDailyContainerCount').value = '';
+    document.getElementById('waterDailyCloseNote').value = '';
+    ['waterDailyContainersChecked', 'waterDailyStockChecked', 'waterDailyDeliveriesChecked']
+      .forEach(id => { document.getElementById(id).checked = false; });
+  } catch (error) {
+    console.error('[WATER] Daily close saved locally but cloud queueing failed:', error);
+    await showAppAlert(`Daily close could not be queued for cloud sync: ${error.message}`, 'Sync Queue Error');
+  }
 }
 
 async function saveWaterQualityRecord(event) {
@@ -8279,7 +8534,9 @@ async function recordWaterSaleActivity(transaction) {
   if (
     Number(details.volumeLitres || 0) > 0 ||
     Number(details.containersIssued || 0) > 0 ||
-    Number(details.containersReturned || 0) > 0
+    Number(details.containersReturned || 0) > 0 ||
+    Number(details.depositCharged || 0) > 0 ||
+    Number(details.depositRefunded || 0) > 0
   ) {
     await saveWaterStationRecord({
       id: saleRecordId,
@@ -8288,10 +8545,12 @@ async function recordWaterSaleActivity(transaction) {
       invoiceReference,
       customerId: transaction.customerId || null,
       customerName,
-      amount: Number(transaction.total || 0),
+      amount: Number(details.saleAmount ?? transaction.total ?? 0),
       volumeLitres: Number(details.volumeLitres || 0),
       containersIssued: Number(details.containersIssued || 0),
       containersReturned: Number(details.containersReturned || 0),
+      depositCharged: Number(details.depositCharged || 0),
+      depositRefunded: Number(details.depositRefunded || 0),
       createdAt: transaction.date || new Date().toISOString()
     });
   }
@@ -9634,7 +9893,7 @@ function processBill() { // This now opens the payment modal
   document.getElementById('paymentDateTime').value = '';
   document.getElementById('amountTendered').value = '';
   document.getElementById('paymentLoyaltyPoints').value = '0';
-  ['waterSaleVolumeLitres', 'waterSaleContainersIssued', 'waterSaleContainersReturned'].forEach(id => {
+  ['waterSaleVolumeLitres', 'waterSaleContainersIssued', 'waterSaleContainersReturned', 'waterSaleDepositCharged', 'waterSaleDepositRefunded'].forEach(id => {
     const field = document.getElementById(id);
     if (field) field.value = '0';
   });
@@ -9758,7 +10017,24 @@ function updatePaymentTotals() {
   const discountDisplay = document.getElementById('paymentDiscountDisplay');
   if (discountDisplay) discountDisplay.textContent = formatCurrency(discountAmount + loyaltyRedemption.currencyDiscount);
 
-  const newTotal = Math.max(0, originalTotal - discountAmount - loyaltyRedemption.currencyDiscount);
+  const isWaterSale = settings?.waterRefillingMode === true && !isDraft;
+  const depositCharged = isWaterSale ? Math.max(0, Number(document.getElementById('waterSaleDepositCharged')?.value || 0)) : 0;
+  const depositRefunded = isWaterSale ? Math.max(0, Number(document.getElementById('waterSaleDepositRefunded')?.value || 0)) : 0;
+  const saleTotal = Math.max(0, originalTotal - discountAmount - loyaltyRedemption.currencyDiscount);
+  const depositCalculation = calculateWaterSaleTotal(saleTotal, depositCharged, depositRefunded);
+  const depositNet = depositCharged - depositRefunded;
+  const newTotal = depositCalculation.total;
+  const depositSummary = document.getElementById('paymentWaterDepositSummary');
+  if (depositSummary) {
+    depositSummary.hidden = !isWaterSale || depositNet === 0;
+    depositSummary.textContent = depositCalculation.refundExceedsSale
+      ? 'Deposit refund cannot exceed the sale total.'
+      : depositNet > 0
+      ? `Container deposit added: ${getCurrencySymbol()}${formatCurrency(depositNet)}`
+      : depositNet < 0
+        ? `Container deposit refund: ${getCurrencySymbol()}${formatCurrency(Math.abs(depositNet))}`
+        : '';
+  }
   if (paymentSubtotalEl) paymentSubtotalEl.textContent = formatCurrency(totals.subtotal);
   if (paymentTaxEl) paymentTaxEl.textContent = formatCurrency(totals.tax);
   const deliveryFeeEl = document.getElementById('paymentDeliveryFeeDisplay');
@@ -9876,11 +10152,15 @@ async function finalizePayment(isSplit = false) {
     const volumeLitres = Number(document.getElementById('waterSaleVolumeLitres')?.value || 0);
     const containersIssued = Number(document.getElementById('waterSaleContainersIssued')?.value || 0);
     const containersReturned = Number(document.getElementById('waterSaleContainersReturned')?.value || 0);
+    const depositCharged = Number(document.getElementById('waterSaleDepositCharged')?.value || 0);
+    const depositRefunded = Number(document.getElementById('waterSaleDepositRefunded')?.value || 0);
     const isDelivery = document.getElementById('waterSaleIsDelivery')?.checked === true;
     const deliveryAddress = document.getElementById('waterSaleDeliveryAddress')?.value.trim() || '';
     if (!Number.isFinite(volumeLitres) || volumeLitres < 0
       || !Number.isInteger(containersIssued) || containersIssued < 0
-      || !Number.isInteger(containersReturned) || containersReturned < 0) {
+      || !Number.isInteger(containersReturned) || containersReturned < 0
+      || !Number.isFinite(depositCharged) || depositCharged < 0
+      || !Number.isFinite(depositRefunded) || depositRefunded < 0) {
       await showAppAlert('Enter a valid refill volume and whole container counts.', 'Invalid Water Sale Details');
       return;
     }
@@ -9892,6 +10172,8 @@ async function finalizePayment(isSplit = false) {
       volumeLitres,
       containersIssued,
       containersReturned,
+      depositCharged,
+      depositRefunded,
       isDelivery,
       deliveryAddress,
       deliveryDriver: document.getElementById('waterSaleDeliveryDriver')?.value.trim() || ''
@@ -9912,7 +10194,17 @@ async function finalizePayment(isSplit = false) {
     ? calculateLoyaltyRedemption(customer, document.getElementById('paymentLoyaltyPoints')?.value, Math.max(0, totalBeforeDiscount - discountAmount), settings)
     : { points: 0, currencyDiscount: 0 };
   discountAmount += loyaltyRedemption.currencyDiscount;
-  const finalTotal = Math.max(0, totalBeforeDiscount - discountAmount);
+  const saleTotalAfterDiscount = Math.max(0, totalBeforeDiscount - discountAmount);
+  const waterSaleTotal = calculateWaterSaleTotal(
+    saleTotalAfterDiscount,
+    Number(waterStationDetails?.depositCharged || 0),
+    Number(waterStationDetails?.depositRefunded || 0)
+  );
+  if (waterSaleTotal.refundExceedsSale) {
+    await showAppAlert('The container deposit refund cannot exceed the sale total. Record any remaining refund separately in Containers.', 'Refund Exceeds Sale');
+    return;
+  }
+  const finalTotal = waterSaleTotal.total;
 
   const paymentDateInput = document.getElementById('paymentDateTime')?.value || '';
   const parsedPaymentDate = paymentDateInput ? new Date(paymentDateInput) : new Date();
@@ -10004,7 +10296,12 @@ async function finalizePayment(isSplit = false) {
         }))
         .filter(item => (parseInt(item?.qty, 10) || 0) > 0),
       ...(pharmacyPrescription ? { pharmacyPrescription } : {}),
-      ...(waterStationDetails ? { waterStation: waterStationDetails } : {}),
+      ...(waterStationDetails ? {
+        waterStation: {
+          ...waterStationDetails,
+          saleAmount: Math.max(0, finalTotal - waterStationDetails.depositCharged + waterStationDetails.depositRefunded)
+        }
+      } : {}),
       total: finalTotal,
       subtotal: totals.subtotal,
       tax: totals.tax,
@@ -10085,7 +10382,7 @@ async function finalizePayment(isSplit = false) {
     if (paymentCustomerSelect) paymentCustomerSelect.value = '';
     const draftCheckbox = document.getElementById('savePaymentAsDraft');
     if (draftCheckbox) draftCheckbox.checked = false;
-    ['waterSaleVolumeLitres', 'waterSaleContainersIssued', 'waterSaleContainersReturned'].forEach(id => {
+    ['waterSaleVolumeLitres', 'waterSaleContainersIssued', 'waterSaleContainersReturned', 'waterSaleDepositCharged', 'waterSaleDepositRefunded'].forEach(id => {
       const field = document.getElementById(id);
       if (field) field.value = '0';
     });

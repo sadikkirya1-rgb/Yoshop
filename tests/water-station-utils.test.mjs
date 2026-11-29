@@ -2,14 +2,64 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   calculateWaterContainerBalances,
+  calculateWaterDailyCloseTotals,
+  calculateWaterSaleTotal,
+  calculateWaterSalesReport,
   calculateWaterStationInventoryContainerCount,
   calculateWaterStockBalances,
   filterWaterStationRecordsByDate,
+  getWaterMaintenanceStatus,
   getWaterStationInvoiceDetails,
   getWaterStationInventoryItems,
   mergeWaterStationRecords,
   summarizeWaterStation
 } from '../water-station-utils.mjs';
+
+test('water sales reports total refill revenue, litres, days, and products without double-counting deposits', () => {
+  const report = calculateWaterSalesReport([
+    {
+      date: '2026-11-29T10:00:00',
+      total: 130,
+      waterStation: { volumeLitres: 20, depositCharged: 30, depositRefunded: 0 },
+      items: [{ name: '20L refill', qty: 1, price: 100 }]
+    },
+    {
+      date: '2026-11-29T13:00:00',
+      total: 70,
+      waterStation: { volumeLitres: 10, depositCharged: 0, depositRefunded: 10 },
+      items: [{ name: '10L refill', qty: 1, price: 80 }]
+    },
+    { date: '2026-11-29T14:00:00', total: 500, orderStatus: 'draft', waterStation: { volumeLitres: 50 } },
+    { date: '2026-11-29T15:00:00', total: 500 }
+  ], { preset: 'today' }, new Date(2026, 10, 29, 16));
+
+  assert.equal(report.sales, 2);
+  assert.equal(report.litresSold, 30);
+  assert.equal(report.revenue, 180);
+  assert.equal(report.averagePricePerLitre, 6);
+  assert.deepEqual(report.daily.map(day => [day.sales, day.litres, day.revenue]), [[2, 30, 180]]);
+  assert.deepEqual(report.products.map(product => product.name), ['20L refill', '10L refill']);
+});
+
+test('container deposits add to sale due, refunds reduce it, and over-sale refunds are flagged', () => {
+  assert.deepEqual(calculateWaterSaleTotal(100, 25, 0), { total: 125, refundExceedsSale: false });
+  assert.deepEqual(calculateWaterSaleTotal(100, 0, 20), { total: 80, refundExceedsSale: false });
+  assert.deepEqual(calculateWaterSaleTotal(100, 0, 100), { total: 0, refundExceedsSale: false });
+  assert.deepEqual(calculateWaterSaleTotal(100, 25, 101), { total: 24, refundExceedsSale: true });
+  assert.throws(() => calculateWaterSaleTotal(100, -1, 0), RangeError);
+});
+
+test('maintenance and daily close helpers classify due tasks and cap expected collections at sale totals', () => {
+  const today = new Date(2026, 10, 29, 12);
+  assert.equal(getWaterMaintenanceStatus({ nextDueDate: '2026-11-28' }, today), 'overdue');
+  assert.equal(getWaterMaintenanceStatus({ nextDueDate: '2026-12-05' }, today), 'due_soon');
+  assert.equal(getWaterMaintenanceStatus({ nextDueDate: '2027-01-01' }, today), 'scheduled');
+  assert.deepEqual(calculateWaterDailyCloseTotals([
+    { date: '2026-11-29T09:00:00', total: 100, amountPaid: 120, paymentMethod: 'Cash' },
+    { date: '2026-11-29T10:00:00', total: 80, amountPaid: 40, paymentMethod: 'Mobile' },
+    { date: '2026-11-28T10:00:00', total: 50, amountPaid: 50, paymentMethod: 'Cash' }
+  ], '2026-11-29', today), { cash: 100, mobile: 40, other: 0 });
+});
 
 test('water station invoice details are only added to water sales and include saved refill and delivery data', () => {
   assert.deepEqual(getWaterStationInvoiceDetails({ total: 25 }), []);
@@ -29,6 +79,15 @@ test('water station invoice details are only added to water sales and include sa
     ['Delivery', 'Yes'],
     ['Delivery address', '12 Market Road'],
     ['Driver / rider', 'Asha']
+  ]);
+});
+
+test('water station invoices list deposits separately from refill charges', () => {
+  assert.deepEqual(getWaterStationInvoiceDetails({
+    waterStation: { depositCharged: 25, depositRefunded: 10 }
+  }), [
+    ['Container deposit charged', '25'],
+    ['Container deposit refunded', '10']
   ]);
 });
 

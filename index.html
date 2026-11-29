@@ -284,6 +284,7 @@
         <div class="total payment-total">
           Total Due: <span class="currency-symbol">$</span><span id="paymentTotalDue">0.00</span>
         </div>
+        <p id="paymentWaterDepositSummary" class="payment-water-deposit-summary" aria-live="polite" hidden></p>
         <div class="input-row">
           <label for="deliveryFeeInput" class="discount-input-wrapper">Delivery Fee (<span
               class="currency-symbol">$</span>):</label>
@@ -319,11 +320,15 @@
         </div>
         <div id="waterSaleFields" class="water-sale-fields" style="display:none;">
           <strong>Water station details (optional)</strong>
-          <p>Enter these for refill-volume and returnable-container reporting. Sale amount remains the normal POS total.</p>
+          <p>Enter refill details and any container deposit; deposits are included in the amount due and printed separately.</p>
           <div class="input-row">
             <label>Refill volume (litres) <input id="waterSaleVolumeLitres" type="number" min="0" step="0.1" value="0"></label>
             <label>Containers issued <input id="waterSaleContainersIssued" type="number" min="0" step="1" value="0"></label>
             <label>Containers returned <input id="waterSaleContainersReturned" type="number" min="0" step="1" value="0"></label>
+          </div>
+          <div class="input-row water-sale-deposits">
+            <label>Deposit charged (<span class="currency-symbol">$</span>) <input id="waterSaleDepositCharged" type="number" min="0" step="0.01" value="0" oninput="updatePaymentTotals()"></label>
+            <label>Deposit refunded (<span class="currency-symbol">$</span>) <input id="waterSaleDepositRefunded" type="number" min="0" step="0.01" value="0" oninput="updatePaymentTotals()"></label>
           </div>
           <label class="water-delivery-toggle"><input id="waterSaleIsDelivery" type="checkbox" onchange="toggleWaterSaleDeliveryFields()"> This sale needs delivery</label>
           <div id="waterSaleDeliveryFields" style="display:none;">
@@ -1282,6 +1287,14 @@
                 <button type="button" class="water-station-quick-action" onclick="setWaterStationView('quality')"><span aria-hidden="true">🧪</span><strong>Log production</strong></button>
               </div>
             </div>
+            <div class="form-panel water-station-panel water-station-sales-report">
+              <div class="water-station-view-heading"><div><h4>Water sales report</h4><p>Refill volume, sales revenue excluding container deposits, and product performance for the selected date range.</p></div></div>
+              <div id="waterSalesReportSummary" class="water-station-summary water-station-section-summary" role="region" aria-label="Water sales report summary"></div>
+              <div class="water-station-report-tables">
+                <div class="u-overflow-x-auto"><h5>Daily sales</h5><table class="table-excel"><thead><tr><th>Date</th><th>Sales</th><th>Litres</th><th>Revenue</th></tr></thead><tbody id="waterSalesDailyBody"></tbody></table></div>
+                <div class="u-overflow-x-auto"><h5>By product</h5><table class="table-excel"><thead><tr><th>Product</th><th>Quantity</th><th>Revenue</th></tr></thead><tbody id="waterSalesProductsBody"></tbody></table></div>
+              </div>
+            </div>
           </div>
 
           <div id="waterStationViewContainers" class="water-station-view" role="tabpanel" aria-labelledby="waterStationTabContainers" tabindex="0" hidden>
@@ -1376,6 +1389,26 @@
                   <button class="btn btn-secondary" type="button" onclick="toggleWaterStockAdjustmentForm(false)">Cancel</button>
                 </div>
               </form>
+              <div class="water-station-form-toolbar">
+                <div><h4>Record water usage or wastage</h4><p>Deduct used or lost quantities from shared Main Stock and keep a station log.</p></div>
+                <button id="waterStockUsageOpenButton" type="button" class="btn btn-secondary" aria-expanded="false" aria-controls="waterStockUsageForm" onclick="toggleWaterStockUsageForm()">+ Record usage / loss</button>
+              </div>
+              <form id="waterStockUsageForm" class="water-station-collapsible-form" onsubmit="saveWaterStockUsage(event)" hidden>
+                <div class="water-stock-adjustment-fields">
+                  <label class="water-stock-item-field">Main Stock item
+                    <select id="waterStockUsageItem" required><option value="">Select a Main Stock item</option></select>
+                  </label>
+                  <label>Record type
+                    <select id="waterStockUsageType"><option value="usage">Production usage</option><option value="wastage">Wastage / loss</option></select>
+                  </label>
+                  <label>Quantity <input id="waterStockUsageQuantity" type="number" min="0.01" step="0.01" required></label>
+                  <label class="water-stock-note-field">Note <input id="waterStockUsageNote" type="text" maxlength="240" placeholder="Optional reason or reference"></label>
+                </div>
+                <div class="water-station-stock-form-actions">
+                  <button class="btn" type="submit">Save usage / loss</button>
+                  <button class="btn btn-secondary" type="button" onclick="toggleWaterStockUsageForm(false)">Cancel</button>
+                </div>
+              </form>
               <div class="u-overflow-x-auto"><table class="table-excel"><thead><tr><th>Main Stock item</th><th>Unit</th><th>Stock balance</th><th>Low-stock level</th></tr></thead><tbody id="waterStockBalancesBody"></tbody></table></div>
             </div>
           </div>
@@ -1406,6 +1439,26 @@
               </form>
               <div class="u-overflow-x-auto"><table class="table-excel"><thead><tr><th>Date</th><th>Batch</th><th>Litres produced</th><th>pH</th><th>TDS (ppm)</th><th>Chlorine (mg/L)</th><th>Notes / test result</th></tr></thead><tbody id="waterQualityRecordsBody"></tbody></table></div>
             </div>
+            <div class="form-panel water-station-panel water-station-table-panel">
+              <div class="water-station-form-toolbar">
+                <div><h4>Filter &amp; equipment maintenance</h4><p>Record completed service and when the next service is due.</p></div>
+                <button id="waterMaintenanceAddButton" type="button" class="btn" aria-expanded="false" aria-controls="waterMaintenanceForm" onclick="toggleWaterMaintenanceForm()">+ Schedule maintenance</button>
+              </div>
+              <div id="waterMaintenanceNotice" class="water-station-maintenance-notice" role="status" hidden></div>
+              <form id="waterMaintenanceForm" class="water-station-collapsible-form" onsubmit="saveWaterMaintenanceRecord(event)" hidden>
+                <div class="water-quality-fields">
+                  <label>Equipment / filter <input id="waterMaintenanceEquipment" type="text" maxlength="100" required></label>
+                  <label>Service date <input id="waterMaintenanceServiceDate" type="date" required></label>
+                  <label>Next due <input id="waterMaintenanceDueDate" type="date" required></label>
+                  <label class="water-quality-notes-field">Service notes <input id="waterMaintenanceNotes" type="text" maxlength="300"></label>
+                </div>
+                <div class="water-station-form-actions">
+                  <button class="btn" type="submit">Save maintenance</button>
+                  <button class="btn btn-secondary" type="button" onclick="toggleWaterMaintenanceForm(false)">Cancel</button>
+                </div>
+              </form>
+              <div class="u-overflow-x-auto"><table class="table-excel"><thead><tr><th>Equipment / filter</th><th>Service date</th><th>Next due</th><th>Status</th><th>Notes</th></tr></thead><tbody id="waterMaintenanceRecordsBody"></tbody></table></div>
+            </div>
           </div>
 
           <div id="waterStationViewActivity" class="water-station-view" role="tabpanel" aria-labelledby="waterStationTabActivity" tabindex="0" hidden>
@@ -1414,6 +1467,29 @@
             <div id="waterActivitySummary" class="water-station-summary water-station-section-summary" role="region" aria-label="Activity summary metrics"></div>
             <div class="form-panel water-station-panel water-station-activity-panel">
               <div class="u-overflow-x-auto"><table class="table-excel"><thead><tr><th>Date</th><th>Activity</th><th>Details</th><th>Status</th></tr></thead><tbody id="waterStationRecordsBody"></tbody></table></div>
+            </div>
+            <div class="form-panel water-station-panel water-station-daily-close">
+              <div class="water-station-view-heading"><div><h4>Daily close checklist</h4><p>Compare recorded cash/mobile collections with counted totals, and confirm station checks before closing.</p></div></div>
+              <form id="waterDailyCloseForm" onsubmit="saveWaterDailyClose(event)">
+                <div class="water-daily-close-fields">
+                  <label>Close date <input id="waterDailyCloseDate" type="date" required></label>
+                  <label>Expected cash <input id="waterDailyExpectedCash" type="text" readonly></label>
+                  <label>Counted cash <input id="waterDailyCountedCash" type="number" min="0" step="0.01" required></label>
+                  <label>Expected Mobile Money <input id="waterDailyExpectedMobile" type="text" readonly></label>
+                  <label>Counted Mobile Money <input id="waterDailyCountedMobile" type="number" min="0" step="0.01" required></label>
+                  <label>Expected Card / other <input id="waterDailyExpectedOther" type="text" readonly></label>
+                  <label>Counted Card / other <input id="waterDailyCountedOther" type="number" min="0" step="0.01" required></label>
+                  <label>Physical empty-container count <input id="waterDailyContainerCount" type="number" min="0" step="1" required></label>
+                  <label class="water-daily-close-note">Stock discrepancy / notes <input id="waterDailyCloseNote" type="text" maxlength="300"></label>
+                </div>
+                <div class="water-daily-close-checks">
+                  <label><input id="waterDailyContainersChecked" type="checkbox" required> Container count reconciled</label>
+                  <label><input id="waterDailyStockChecked" type="checkbox" required> Stock checked</label>
+                  <label><input id="waterDailyDeliveriesChecked" type="checkbox" required> Pending deliveries reviewed</label>
+                </div>
+                <div class="water-station-form-actions"><button class="btn" type="submit">Save daily close</button></div>
+              </form>
+              <div id="waterDailyCloseHistory" class="u-overflow-x-auto"></div>
             </div>
           </div>
         </div>
