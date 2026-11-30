@@ -2263,30 +2263,24 @@
           <h4 class="settings-header" data-content-class="center-content">Business Details</h4>
           <div class="settings-content">
             <div class="business-details-fields">
-              <div class="input-row"><input type="text" id="companyName" placeholder="Company Name"></div>
-              <div class="input-row"><input type="text" id="companyAddress" placeholder="Address"></div>
-              <div class="input-row"><input type="text" id="companyContact" placeholder="Contact (Phone/Email)"></div>
+              <div class="input-row"><input type="text" id="companyName" aria-label="Company Name" placeholder="Company Name"></div>
+              <div class="input-row"><input type="text" id="companyAddress" aria-label="Address" placeholder="Address"></div>
+              <div class="input-row"><input type="text" id="companyContact" aria-label="Contact (Phone/Email)" placeholder="Contact (Phone/Email)"></div>
               <div class="input-row">
-                <label for="customerEmailSender">Customer email sender:</label>
-                <input type="email" id="customerEmailSender" placeholder="you@yourbusiness.com" autocomplete="email">
-                <small class="u-fs-08 u-text-muted">Use an email address or domain verified in SendGrid.</small>
+                <input type="email" id="customerEmailSender" aria-label="Customer email sender" placeholder="Customer Email Sender" autocomplete="email">
               </div>
               <div class="input-row">
-                <label for="currency">Currency:</label>
-                <select id="currency" class="u-flex-1 u-p-8 u-border u-br-6"></select>
+                <select id="currency" aria-label="Currency" class="u-flex-1 u-p-8 u-border u-br-6"></select>
               </div>
               <div class="input-row">
-                <label for="defaultMarkup">Default Markup (%):</label>
-                <input type="number" id="defaultMarkup" placeholder="e.g., 200" min="0" step="1">
+                <input type="number" id="defaultMarkup" aria-label="Default Markup (%)" placeholder="Default Markup (%)" min="0" step="1">
               </div>
               <div class="input-row">
-                <label for="taxRate">Tax Rate (%):</label>
-                <input type="number" id="taxRate" placeholder="e.g., 16" min="0" step="0.01">
+                <input type="number" id="taxRate" aria-label="Tax Rate (%)" placeholder="Tax Rate (%)" min="0" step="0.01">
               </div>
               <div class="input-row">
-                <label for="invoiceDateFormat">Invoice/Bill Date Format:</label>
-                <select id="invoiceDateFormat" class="u-flex-1 u-p-8 u-border u-br-6">
-                  <option value="locale">Default local format</option>
+                <select id="invoiceDateFormat" aria-label="Invoice/Bill Date Format" class="u-flex-1 u-p-8 u-border u-br-6">
+                  <option value="locale">Invoice/Bill Date Format: Default local format</option>
                   <option value="DD/MM/YYYY">DD/MM/YYYY</option>
                   <option value="MM/DD/YYYY">MM/DD/YYYY</option>
                   <option value="YYYY-MM-DD">YYYY-MM-DD</option>
@@ -2294,10 +2288,6 @@
                   <option value="DD/MM/YYYY HH:mm">DD/MM/YYYY HH:mm</option>
                   <option value="custom">Custom format</option>
                 </select>
-              </div>
-              <div class="input-row">
-                <label for="invoiceCustomDateFormat">Custom Date Pattern:</label>
-                <input type="text" id="invoiceCustomDateFormat" placeholder="e.g. DD MMM YYYY" title="Use DD, MM, MMM, MMMM, YYYY, HH, mm, and ss tokens">
               </div>
             </div>
             <h4>Loyalty and Membership</h4>

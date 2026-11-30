@@ -156,6 +156,14 @@ test('business type controls have their own settings accordion outside Business 
 
   assert.ok(detailsStart >= 0 && modeStart > detailsStart && securityStart > modeStart);
   assert.match(detailsSection, /class="business-details-fields"/);
+  const businessDetailsFields = detailsSection.match(/<div class="business-details-fields">([\s\S]*?)<\/div>\s*<h4>/)?.[1] || '';
+  assert.ok(businessDetailsFields);
+  assert.doesNotMatch(businessDetailsFields, /<label\b/);
+  assert.match(businessDetailsFields, /id="companyName"[^>]*aria-label="Company Name"[^>]*placeholder="Company Name"/);
+  assert.match(businessDetailsFields, /id="customerEmailSender"[^>]*placeholder="Customer Email Sender"/);
+  assert.match(businessDetailsFields, /id="defaultMarkup"[^>]*placeholder="Default Markup \(%\)"/);
+  assert.match(businessDetailsFields, /id="invoiceDateFormat"[^>]*aria-label="Invoice\/Bill Date Format"/);
+  assert.doesNotMatch(businessDetailsFields, /invoiceCustomDateFormat/);
   assert.doesNotMatch(detailsSection, /id="(?:businessType|businessCategory|businessProfile|serviceMode|waterRefillingMode)"/);
   assert.match(modeSection, /class="settings-header">Business Type &amp; Workflows<\/h4>/);
   assert.match(modeSection, /id="businessType"/);
@@ -170,6 +178,7 @@ test('business type controls have their own settings accordion outside Business 
   assert.ok(modeSection.indexOf('Refilling businesses can use general sales') < modeSection.indexOf('Save Business Type &amp; Workflows'));
 
   const app = fs.readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+  assert.match(app, /placeholder\.textContent = 'Currency'/);
   assert.match(app, /recipeBuilder\.hidden = !hasBusinessModule\('restaurant'\)/);
   assert.match(app, /dispensingTypeRow\.style\.display = isRefillingStation \? '' : 'none'/);
   const accordionStart = app.indexOf('function setupSettingsAccordion()');

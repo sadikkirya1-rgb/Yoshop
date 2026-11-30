@@ -55,18 +55,23 @@ exports.getNextBusinessId = onCall(callableOptions, async (request) => {
 	const allocatorRef = db.collection("system").doc("businessIdAllocator");
 	return db.runTransaction(async (transaction) => {
 		const allocatorSnap = await transaction.get(allocatorRef);
-		const usersSnap = await transaction.get(db.collection("users").select("businessId", "shopId"));
-		let lastAllocatedNumber = getBusinessNumber(allocatorSnap.data()?.lastAllocated) || 0;
-		usersSnap.forEach((userDoc) => {
-			const data = userDoc.data() || {};
-			const number = getBusinessNumber(data.businessId || data.shopId);
-			if (number !== null) lastAllocatedNumber = Math.max(lastAllocatedNumber, number);
-		});
+		const allocatorData = allocatorSnap.data() || {};
+		const allocatedNumber = getBusinessNumber(allocatorData.lastAllocated);
+		let lastAllocatedNumber = allocatedNumber || 0;
+		if (allocatorData.initialized !== true || allocatedNumber === null) {
+			const usersSnap = await transaction.get(db.collection("users").select("businessId", "shopId"));
+			usersSnap.forEach((userDoc) => {
+				const data = userDoc.data() || {};
+				const number = getBusinessNumber(data.businessId || data.shopId);
+				if (number !== null) lastAllocatedNumber = Math.max(lastAllocatedNumber, number);
+			});
+		}
 
 		const nextNumber = lastAllocatedNumber + 1;
 		const businessId = `yoshop-${String(nextNumber).padStart(3, "0")}`;
 		transaction.set(allocatorRef, {
 			lastAllocated: businessId,
+			initialized: true,
 			updatedAt: admin.firestore.FieldValue.serverTimestamp()
 		}, {merge: true});
 		return {businessId};

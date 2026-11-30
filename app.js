@@ -3980,7 +3980,7 @@ async function fetchGlobalAnalytics() {
     const totalTxCount = Number(allSales.transactionCount || 0);
 
     if (displayShops) displayShops.textContent = validShopCount;
-    if (displayRevenue) displayRevenue.textContent = formatCurrency(totalRevenue);
+    if (displayRevenue) displayRevenue.innerHTML = `<span class="currency-symbol">${escapeHtml(getCurrencySymbol())}</span>${formatCurrency(totalRevenue)}`;
     if (displayTx) displayTx.textContent = totalTxCount;
     if (displayPending) displayPending.textContent = pendingCount;
 
@@ -3988,8 +3988,8 @@ async function fetchGlobalAnalytics() {
     const salesTodayEl = document.getElementById('adminTotalSalesToday');
     const newShopsEl = document.getElementById('adminNewShopsThisWeek');
     const avgOrder = totalTxCount ? (totalRevenue / totalTxCount) : 0;
-    if (avgOrderEl) avgOrderEl.textContent = formatCurrency(avgOrder);
-    if (salesTodayEl) salesTodayEl.textContent = formatCurrency(todaySales);
+    if (avgOrderEl) avgOrderEl.innerHTML = `<span class="currency-symbol">${escapeHtml(getCurrencySymbol())}</span>${formatCurrency(avgOrder)}`;
+    if (salesTodayEl) salesTodayEl.innerHTML = `<span class="currency-symbol">${escapeHtml(getCurrencySymbol())}</span>${formatCurrency(todaySales)}`;
     if (newShopsEl) newShopsEl.textContent = newShopsThisWeek;
 
     renderAdminGlobalRevenueChart(revenuePerDay);
@@ -7870,11 +7870,11 @@ function getWaterCustomer(id) {
 function getWaterStationRecordDescription(record = {}) {
   switch (record.type) {
     case 'refill_sale':
-      return `${Number(record.volumeLitres || 0)} L refill • ${Number(record.containersIssued || 0)} issued • ${Number(record.containersReturned || 0)} returned • ${formatCurrency(record.amount || 0)}`;
+      return `${Number(record.volumeLitres || 0)} L refill • ${Number(record.containersIssued || 0)} issued • ${Number(record.containersReturned || 0)} returned • ${getCurrencySymbol()}${formatCurrency(record.amount || 0)}`;
     case 'delivery':
       return `${record.invoiceReference ? `Ref ${record.invoiceReference} • ` : ''}${record.address || 'No address'}${record.driver ? ` • ${record.driver}` : ''}`;
     case 'container_movement':
-      return `${Number(record.containersIssued || 0)} issued • ${Number(record.containersReturned || 0)} returned • ${Number(record.containersLost || 0)} lost • Deposit net ${formatCurrency(Number(record.depositCharged || 0) - Number(record.depositRefunded || 0))}`;
+      return `${Number(record.containersIssued || 0)} issued • ${Number(record.containersReturned || 0)} returned • ${Number(record.containersLost || 0)} lost • Deposit net ${getCurrencySymbol()}${formatCurrency(Number(record.depositCharged || 0) - Number(record.depositRefunded || 0))}`;
     case 'stock_adjustment':
       return `${record.itemName}: ${Number(record.quantityDelta || 0) > 0 ? '+' : ''}${Number(record.quantityDelta || 0)} ${record.unit || 'units'}${record.note ? ` • ${record.note}` : ''}`;
     case 'water_quality':
@@ -7885,7 +7885,7 @@ function getWaterStationRecordDescription(record = {}) {
     case 'maintenance':
       return `${record.equipment || 'Equipment'} • next due ${record.nextDueDate || '—'}${record.notes ? ` • ${record.notes}` : ''}`;
     case 'daily_close':
-      return `${record.closeDate || '—'} • cash variance ${formatCurrency(Number(record.countedCash || 0) - Number(record.expectedCash || 0))} • Mobile Money variance ${formatCurrency(Number(record.countedMobile || 0) - Number(record.expectedMobile || 0))}`;
+      return `${record.closeDate || '—'} • cash variance ${getCurrencySymbol()}${formatCurrency(Number(record.countedCash || 0) - Number(record.expectedCash || 0))} • Mobile Money variance ${getCurrencySymbol()}${formatCurrency(Number(record.countedMobile || 0) - Number(record.expectedMobile || 0))}`;
     default:
       return record.note || 'Station activity';
   }
@@ -8132,7 +8132,7 @@ function renderWaterStationPanel() {
     { icon: '♻', value: containerBalances.reduce((total, balance) => total + balance.containersWithCustomer, 0).toLocaleString(), label: 'Net containers out' },
     { icon: '👥', value: containerBalances.filter(balance => balance.containersWithCustomer !== 0).length.toLocaleString(), label: 'Customers with net movement' },
     { icon: '⚠', value: containerBalances.reduce((total, balance) => total + balance.containersLost, 0).toLocaleString(), label: 'Containers lost' },
-    { icon: '💰', value: formatCurrency(containerBalances.reduce((total, balance) => total + balance.depositBalance, 0)), label: 'Net deposit change' }
+    { icon: '💰', value: `${getCurrencySymbol()}${formatCurrency(containerBalances.reduce((total, balance) => total + balance.depositBalance, 0))}`, label: 'Net deposit change' }
   ]);
   renderWaterStationSectionSummary('waterDeliverySummary', [
     { icon: '🚚', value: deliveries.length.toLocaleString(), label: 'Total deliveries' },
@@ -8184,7 +8184,7 @@ function renderWaterStationPanel() {
     },
     {
       icon: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5c-.7-.7-1.7-1-3-1-1.7 0-2.8.8-2.8 2s1 1.8 2.8 2.2 2.8 1 2.8 2.2-1.1 2-2.8 2c-1.3 0-2.4-.4-3.1-1.1M12.5 5.5v13"/></svg>',
-      value: escapeHtml(formatCurrency(revenue)),
+      value: escapeHtml(`${getCurrencySymbol()}${formatCurrency(revenue)}`),
       label: 'Recorded refill sales'
     }
   ];
@@ -8204,7 +8204,7 @@ function renderWaterStationPanel() {
         <td>${escapeHtml(balance.customerName)}</td>
         <td>${Number(balance.containersWithCustomer)}</td>
         <td>${Number(balance.containersLost)}</td>
-        <td>${escapeHtml(formatCurrency(balance.depositBalance))}</td>
+        <td>${escapeHtml(`${getCurrencySymbol()}${formatCurrency(balance.depositBalance)}`)}</td>
       </tr>
     `).join('') : '<tr><td colspan="4">No container balances recorded.</td></tr>';
   }
@@ -8305,19 +8305,19 @@ function renderWaterStationPanel() {
   renderWaterStationSectionSummary('waterSalesReportSummary', [
     { icon: '🧾', value: salesReport.sales.toLocaleString(), label: 'Refill sales' },
     { icon: '💧', value: `${salesReport.litresSold.toLocaleString()} L`, label: 'Litres sold' },
-    { icon: '💰', value: formatCurrency(salesReport.revenue), label: 'Revenue, excluding deposits' },
-    { icon: '↗', value: formatCurrency(salesReport.averagePricePerLitre), label: 'Revenue per litre' }
+    { icon: '💰', value: `${getCurrencySymbol()}${formatCurrency(salesReport.revenue)}`, label: 'Revenue, excluding deposits' },
+    { icon: '↗', value: `${getCurrencySymbol()}${formatCurrency(salesReport.averagePricePerLitre)}`, label: 'Revenue per litre' }
   ]);
   const dailySalesBody = document.getElementById('waterSalesDailyBody');
   if (dailySalesBody) {
     dailySalesBody.innerHTML = salesReport.daily.length ? salesReport.daily.map(day => `
-      <tr><td>${escapeHtml(day.date)}</td><td>${day.sales.toLocaleString()}</td><td>${day.litres.toLocaleString()}</td><td>${escapeHtml(formatCurrency(day.revenue))}</td></tr>
+      <tr><td>${escapeHtml(day.date)}</td><td>${day.sales.toLocaleString()}</td><td>${day.litres.toLocaleString()}</td><td>${escapeHtml(`${getCurrencySymbol()}${formatCurrency(day.revenue)}`)}</td></tr>
     `).join('') : '<tr><td colspan="4">No refill sales in this date range.</td></tr>';
   }
   const productSalesBody = document.getElementById('waterSalesProductsBody');
   if (productSalesBody) {
     productSalesBody.innerHTML = salesReport.products.length ? salesReport.products.map(product => `
-      <tr><td>${escapeHtml(product.name)}</td><td>${product.quantity.toLocaleString()}</td><td>${escapeHtml(formatCurrency(product.revenue))}</td></tr>
+      <tr><td>${escapeHtml(product.name)}</td><td>${product.quantity.toLocaleString()}</td><td>${escapeHtml(`${getCurrencySymbol()}${formatCurrency(product.revenue)}`)}</td></tr>
     `).join('') : '<tr><td colspan="3">No product sales in this date range.</td></tr>';
   }
   const dailyCloseDate = document.getElementById('waterDailyCloseDate');
@@ -8331,14 +8331,14 @@ function renderWaterStationPanel() {
   const expectedCash = document.getElementById('waterDailyExpectedCash');
   const expectedMobile = document.getElementById('waterDailyExpectedMobile');
   const expectedOther = document.getElementById('waterDailyExpectedOther');
-  if (expectedCash) expectedCash.value = formatCurrency(expectedClose.cash);
-  if (expectedMobile) expectedMobile.value = formatCurrency(expectedClose.mobile);
-  if (expectedOther) expectedOther.value = formatCurrency(expectedClose.other);
+  if (expectedCash) expectedCash.value = `${getCurrencySymbol()}${formatCurrency(expectedClose.cash)}`;
+  if (expectedMobile) expectedMobile.value = `${getCurrencySymbol()}${formatCurrency(expectedClose.mobile)}`;
+  if (expectedOther) expectedOther.value = `${getCurrencySymbol()}${formatCurrency(expectedClose.other)}`;
   const closeHistory = document.getElementById('waterDailyCloseHistory');
   if (closeHistory) {
     const sortedCloseRecords = [...dailyCloseRecords].sort((left, right) => String(right.closeDate || '').localeCompare(String(left.closeDate || '')));
     closeHistory.innerHTML = `<table class="table-excel"><thead><tr><th>Date</th><th>Cash variance</th><th>Mobile variance</th><th>Card / other variance</th><th>Containers</th><th>Status</th></tr></thead><tbody>${sortedCloseRecords.length ? sortedCloseRecords.map(record => `
-      <tr><td>${escapeHtml(record.closeDate || '—')}</td><td>${escapeHtml(formatCurrency(Number(record.countedCash || 0) - Number(record.expectedCash || 0)))}</td><td>${escapeHtml(formatCurrency(Number(record.countedMobile || 0) - Number(record.expectedMobile || 0)))}</td><td>${escapeHtml(formatCurrency(Number(record.countedOther || 0) - Number(record.expectedOther || 0)))}</td><td>${Number(record.containerCount || 0).toLocaleString()}</td><td>${escapeHtml(record.syncStatus === 'synced' ? 'Synced' : 'Pending sync')}</td></tr>
+      <tr><td>${escapeHtml(record.closeDate || '—')}</td><td>${escapeHtml(`${getCurrencySymbol()}${formatCurrency(Number(record.countedCash || 0) - Number(record.expectedCash || 0))}`)}</td><td>${escapeHtml(`${getCurrencySymbol()}${formatCurrency(Number(record.countedMobile || 0) - Number(record.expectedMobile || 0))}`)}</td><td>${escapeHtml(`${getCurrencySymbol()}${formatCurrency(Number(record.countedOther || 0) - Number(record.expectedOther || 0))}`)}</td><td>${Number(record.containerCount || 0).toLocaleString()}</td><td>${escapeHtml(record.syncStatus === 'synced' ? 'Synced' : 'Pending sync')}</td></tr>
     `).join('') : '<tr><td colspan="6">No daily closes recorded.</td></tr>'}</tbody></table>`;
   }
   applyWaterStationPermissions();
@@ -9289,7 +9289,7 @@ function updateRecipeTotals() {
     totalCost += parseFloat(item.dataset.cost) || 0;
   });
 
-  document.getElementById('dishCostPrice').value = formatCurrency(totalCost);
+  document.getElementById('dishCostPrice').value = `${getCurrencySymbol()}${formatCurrency(totalCost)}`;
 
   const sellingPrice = parseFloat(document.getElementById('dishSellingPrice').value) || 0;
   const profitValue = sellingPrice - totalCost;
@@ -10205,7 +10205,7 @@ async function handleConfirmPaymentClick() {
 
   const canConfirm = isDraft || isCustomerSelected || (tenderedInput && tenderedInput.value !== '' && amountTendered >= finalTotal);
   if (!canConfirm) {
-    await showAppAlert(`Amount is low. Select a customer for credit or enter at least ${formatCurrency(finalTotal)}.`, 'Amount Below Total');
+    await showAppAlert(`Amount is low. Select a customer for credit or enter at least ${getCurrencySymbol()}${formatCurrency(finalTotal)}.`, 'Amount Below Total');
     return;
   }
 
@@ -10473,14 +10473,14 @@ async function finalizePayment(isSplit = false) {
   }
 
   if (!isDraft && !isCustomerSelected && amountTendered < finalTotal) {
-    await showAppAlert(`Amount tendered is below the total. Please enter at least ${formatCurrency(finalTotal)} or select a customer account to continue.`, "Amount Below Total");
+    await showAppAlert(`Amount tendered is below the total. Please enter at least ${getCurrencySymbol()}${formatCurrency(finalTotal)} or select a customer account to continue.`, "Amount Below Total");
     return;
   }
 
   amountPaid = isDraft ? (Number.isFinite(amountTendered) ? amountTendered : 0) : amountTendered;
 
   if (!isDraft && paymentMethod === 'Cash' && amountTendered < finalTotal && !isCustomerSelected) {
-    await showAppAlert(`Amount tendered is below the total. Please enter at least ${formatCurrency(finalTotal)} or select a customer account to continue.`, "Amount Below Total");
+    await showAppAlert(`Amount tendered is below the total. Please enter at least ${getCurrencySymbol()}${formatCurrency(finalTotal)} or select a customer account to continue.`, "Amount Below Total");
     return;
   }
 
@@ -13883,25 +13883,25 @@ function renderReport() {
       const threshold = getLowStockThreshold(item);
       return `<tr><td>${item.name}</td><td>${item.category || 'Uncategorized'}</td><td class="u-text-right">${stock.toFixed(1)}</td><td class="u-text-right">${threshold}</td><td class="u-text-center" style="${stock <= threshold ? 'color:#dc3545;font-weight:bold;' : 'color:#28a745;'}">${stock <= threshold ? 'LOW' : 'OK'}</td></tr>`;
     }).join('') || '<tr><td colspan="5" class="u-text-center">No stock items recorded.</td></tr>';
-    const purchaseRows = purchasesForReport.map(entry => `<tr><td>${String(entry.date || '').slice(0, 10) || '—'}</td><td>${entry.supplier || '—'}</td><td>${entry.item || entry.itemName || '—'}</td><td class="u-text-right">${entry.qty ?? entry.quantity ?? 0}</td><td class="u-text-right">${formatCurrency(numberFrom(entry, ['purchaseAmount', 'amount', 'total', 'totalCost', 'cost']))}</td></tr>`).join('') || '<tr><td colspan="5" class="u-text-center">No purchases for this period.</td></tr>';
-    const wasteRows = wastageForReport.map(entry => `<tr><td>${String(entry.date || '').slice(0, 10) || '—'}</td><td>${entry.item || entry.itemName || '—'}</td><td class="u-text-right">${entry.qty ?? entry.quantity ?? 0}</td><td class="u-text-right">${formatCurrency(numberFrom(entry, ['amount', 'total', 'value', 'cost']))}</td><td>${entry.note || '—'}</td></tr>`).join('') || '<tr><td colspan="5" class="u-text-center">No waste/loss records for this period.</td></tr>';
-    const expenseRows = expensesForReport.map(entry => `<tr><td>${String(entry.date || entry.expenseDate || '').slice(0, 10) || '—'}</td><td>${entry.name || entry.title || entry.description || entry.category || 'Expense'}</td><td>${entry.note || entry.notes || '—'}</td><td class="u-text-right">${formatCurrency(numberFrom(entry, ['amount', 'total', 'value', 'cost']))}</td></tr>`).join('') || '<tr><td colspan="4" class="u-text-center">No expenses for this period.</td></tr>';
+    const purchaseRows = purchasesForReport.map(entry => `<tr><td>${String(entry.date || '').slice(0, 10) || '—'}</td><td>${entry.supplier || '—'}</td><td>${entry.item || entry.itemName || '—'}</td><td class="u-text-right">${entry.qty ?? entry.quantity ?? 0}</td><td class="u-text-right">${getCurrencySymbol()}${formatCurrency(numberFrom(entry, ['purchaseAmount', 'amount', 'total', 'totalCost', 'cost']))}</td></tr>`).join('') || '<tr><td colspan="5" class="u-text-center">No purchases for this period.</td></tr>';
+    const wasteRows = wastageForReport.map(entry => `<tr><td>${String(entry.date || '').slice(0, 10) || '—'}</td><td>${entry.item || entry.itemName || '—'}</td><td class="u-text-right">${entry.qty ?? entry.quantity ?? 0}</td><td class="u-text-right">${getCurrencySymbol()}${formatCurrency(numberFrom(entry, ['amount', 'total', 'value', 'cost']))}</td><td>${entry.note || '—'}</td></tr>`).join('') || '<tr><td colspan="5" class="u-text-center">No waste/loss records for this period.</td></tr>';
+    const expenseRows = expensesForReport.map(entry => `<tr><td>${String(entry.date || entry.expenseDate || '').slice(0, 10) || '—'}</td><td>${entry.name || entry.title || entry.description || entry.category || 'Expense'}</td><td>${entry.note || entry.notes || '—'}</td><td class="u-text-right">${getCurrencySymbol()}${formatCurrency(numberFrom(entry, ['amount', 'total', 'value', 'cost']))}</td></tr>`).join('') || '<tr><td colspan="4" class="u-text-center">No expenses for this period.</td></tr>';
     const salesRows = filteredTransactions.map(entry => {
       const amtPaid = entry.amountPaid !== undefined ? entry.amountPaid : (entry.total || 0);
       const total = Number(entry.total || 0);
       const status = amtPaid >= total ? 'Paid' : 'Pending';
       const statusClass = amtPaid >= total ? 'u-text-success' : 'u-text-warning';
-      return `<tr><td>${String(entry.date || '').slice(0, 10) || '—'}</td><td>${entry.invoiceNo || entry.invoiceNumber || '—'}</td><td>${entry.customerName || 'Walk-in'}</td><td>${entry.paymentMethod || '—'}</td><td class="${statusClass}">${status}</td><td class="u-text-right">${formatCurrency(total)}</td></tr>`;
+      return `<tr><td>${String(entry.date || '').slice(0, 10) || '—'}</td><td>${entry.invoiceNo || entry.invoiceNumber || '—'}</td><td>${entry.customerName || 'Walk-in'}</td><td>${entry.paymentMethod || '—'}</td><td class="${statusClass}">${status}</td><td class="u-text-right">${getCurrencySymbol()}${formatCurrency(total)}</td></tr>`;
     }).join('') || '<tr><td colspan="6" class="u-text-center">No sales for this period.</td></tr>';
 
     reportHtml = brandingHeader + watermarkHtml + `
       <div class="report-header-info u-mb-20"><h4 class="u-m-0">Complete Business Report</h4><p class="u-fs-08 u-text-muted">Period: ${reportDate || 'All Time'} | Includes sales, inventory, purchases, waste/loss, and expenses.</p></div>
       <div class="dashboard-grid u-mb-20">
-        <div class="dashboard-card"><h4>Sales</h4><p>${formatCurrency(salesTotal)}</p></div>
-        <div class="dashboard-card"><h4>Purchases</h4><p>${formatCurrency(purchaseTotal)}</p></div>
-        <div class="dashboard-card"><h4>Waste/Loss</h4><p>${formatCurrency(wasteTotal)}</p></div>
-        <div class="dashboard-card"><h4>Expenses</h4><p>${formatCurrency(expenseTotal)}</p></div>
-        <div class="dashboard-card"><h4>Stock Value</h4><p>${formatCurrency(stockValue)}</p></div>
+        <div class="dashboard-card"><h4>Sales</h4><p>${getCurrencySymbol()}${formatCurrency(salesTotal)}</p></div>
+        <div class="dashboard-card"><h4>Purchases</h4><p>${getCurrencySymbol()}${formatCurrency(purchaseTotal)}</p></div>
+        <div class="dashboard-card"><h4>Waste/Loss</h4><p>${getCurrencySymbol()}${formatCurrency(wasteTotal)}</p></div>
+        <div class="dashboard-card"><h4>Expenses</h4><p>${getCurrencySymbol()}${formatCurrency(expenseTotal)}</p></div>
+        <div class="dashboard-card"><h4>Stock Value</h4><p>${getCurrencySymbol()}${formatCurrency(stockValue)}</p></div>
       </div>
       <h5>Sales</h5><table id="reportTable" class="table-excel"><thead><tr><th>Date</th><th>Invoice</th><th>Customer</th><th>Payment</th><th title="Payment Status: Paid or Pending">Status</th><th class="u-text-right">Amount</th></tr></thead><tbody>${salesRows}</tbody></table>
       <h5 class="u-mt-20">Current Inventory</h5><table class="table-excel"><thead><tr><th>Item</th><th>Category</th><th class="u-text-right">Stock</th><th class="u-text-right">Low Stock Level</th><th>Status</th></tr></thead><tbody>${stockRows}</tbody></table>
@@ -13964,11 +13964,11 @@ function renderReport() {
         <div class="dashboard-grid u-mb-20">
           <div class="dashboard-card" style="border-left: 4px solid #28a745;">
             <h4>Total Sales</h4>
-            <p><span class="currency-symbol">$</span>${formatCurrency(totalRevenue)}</p>
+            <p><span class="currency-symbol">${getCurrencySymbol()}</span>${formatCurrency(totalRevenue)}</p>
           </div>
           <div class="dashboard-card" style="border-left: 4px solid #17a2b8;">
             <h4>Net Profit</h4>
-            <p><span class="currency-symbol">$</span>${formatCurrency(totalProfit)}</p>
+            <p><span class="currency-symbol">${getCurrencySymbol()}</span>${formatCurrency(totalProfit)}</p>
           </div>
           <div class="dashboard-card" style="border-left: 4px solid #6f42c1;">
             <h4>Margin</h4>
@@ -13976,7 +13976,7 @@ function renderReport() {
           </div>
           <div class="dashboard-card" style="border-left: 4px solid #ffc107;">
             <h4>Avg. Bill</h4>
-            <p><span class="currency-symbol">$</span>${formatCurrency(avgBill)}</p>
+            <p><span class="currency-symbol">${getCurrencySymbol()}</span>${formatCurrency(avgBill)}</p>
           </div>
         </div>` : '';
 
@@ -14007,14 +14007,14 @@ function renderReport() {
                 ${Object.entries(paymentMethods).map(([method, total]) => `
                   <tr>
                     <td>${method}</td>
-                    <td class="u-text-right"><span class="currency-symbol">$</span>${formatCurrency(total)}</td>
+                    <td class="u-text-right"><span class="currency-symbol">${getCurrencySymbol()}</span>${formatCurrency(total)}</td>
                     <td class="u-text-right">${((total / totalRevenue) * 100).toFixed(1)}%</td>
                   </tr>`).join('')}
               </tbody>
               <tfoot>
                 <tr class="u-bold">
                   <td>ToTal</td>
-                  <td class="u-text-right"><span class="currency-symbol">$</span>${formatCurrency(totalRevenue)}</td>
+                  <td class="u-text-right"><span class="currency-symbol">${getCurrencySymbol()}</span>${formatCurrency(totalRevenue)}</td>
                   <td class="u-text-right">100%</td>
                 </tr>
               </tfoot>
@@ -14029,19 +14029,19 @@ function renderReport() {
               <tbody>
                 <tr>
                   <td>Total Sales (Revenue)</td>
-                  <td class="u-text-right"><span class="currency-symbol">$</span>${formatCurrency(totalRevenue)}</td>
+                  <td class="u-text-right"><span class="currency-symbol">${getCurrencySymbol()}</span>${formatCurrency(totalRevenue)}</td>
                 </tr>
                 <tr>
                   <td>Total Payments Received</td>
-                  <td class="u-text-right"><span class="currency-symbol">$</span>${formatCurrency(totalPaid)}</td>
+                  <td class="u-text-right"><span class="currency-symbol">${getCurrencySymbol()}</span>${formatCurrency(totalPaid)}</td>
                 </tr>
                 <tr>
                   <td>New Debt Accumulated</td>
-                  <td class="u-text-right" style="color: #dc3545; font-weight: bold;"><span class="currency-symbol">$</span>${formatCurrency(totalDebtAdded)}</td>
+                  <td class="u-text-right" style="color: #dc3545; font-weight: bold;"><span class="currency-symbol">${getCurrencySymbol()}</span>${formatCurrency(totalDebtAdded)}</td>
                 </tr>
                 <tr>
                   <td>New Credit Accumulated</td>
-                  <td class="u-text-right" style="color: #28a745; font-weight: bold;"><span class="currency-symbol">$</span>${formatCurrency(totalCreditAdded)}</td>
+                  <td class="u-text-right" style="color: #28a745; font-weight: bold;"><span class="currency-symbol">${getCurrencySymbol()}</span>${formatCurrency(totalCreditAdded)}</td>
                 </tr>
               </tbody>
             </table>
@@ -14127,10 +14127,10 @@ function renderReport() {
             <td>${name}</td>
             <td class="u-text-right" style="${stockStyle}">${data.inStock}</td>
             <td class="u-text-right">${data.qty}</td>
-            <td class="u-text-right"><span class="currency-symbol">$</span>${formatCurrency(data.bp)}</td>
-            <td class="u-text-right"><span class="currency-symbol">$</span>${formatCurrency(data.sp)}</td>
-            <td class="u-text-right"><span class="currency-symbol">$</span>${formatCurrency(data.revenue)}</td>
-            <td class="u-text-right"><span class="currency-symbol">$</span>${formatCurrency(itemProfit)}</td>
+            <td class="u-text-right"><span class="currency-symbol">${getCurrencySymbol()}</span>${formatCurrency(data.bp)}</td>
+            <td class="u-text-right"><span class="currency-symbol">${getCurrencySymbol()}</span>${formatCurrency(data.sp)}</td>
+            <td class="u-text-right"><span class="currency-symbol">${getCurrencySymbol()}</span>${formatCurrency(data.revenue)}</td>
+            <td class="u-text-right"><span class="currency-symbol">${getCurrencySymbol()}</span>${formatCurrency(itemProfit)}</td>
           </tr>`;
     }).join('');
 
@@ -14148,7 +14148,7 @@ function renderReport() {
         <div class="dashboard-grid u-mb-20">
           <div class="dashboard-card" style="border-left: 4px solid #28a745;">
             <h4>Total Profit</h4>
-            <p><span class="currency-symbol">$</span>${formatCurrency(totalProfitVal)}</p>
+            <p><span class="currency-symbol">${getCurrencySymbol()}</span>${formatCurrency(totalProfitVal)}</p>
           </div>
           <div class="dashboard-card" style="border-left: 4px solid #6f42c1;">
             <h4>Avg. Margin</h4>
@@ -14195,10 +14195,10 @@ function renderReport() {
               <td colspan="2">ToTal</td>
               <td class="u-text-right">${totalStock}</td>
               <td class="u-text-right">${totalSold}</td>
-              <td class="u-text-right"><span class="currency-symbol">$</span>${formatCurrency(totalBP)}</td>
-              <td class="u-text-right"><span class="currency-symbol">$</span>${formatCurrency(totalSP)}</td>
-              <td class="u-text-right"><span class="currency-symbol">$</span>${formatCurrency(grossTotalTP)}</td>
-              <td class="u-text-right"><span class="currency-symbol">$</span>${formatCurrency(totalProfit)}</td>
+              <td class="u-text-right"><span class="currency-symbol">${getCurrencySymbol()}</span>${formatCurrency(totalBP)}</td>
+              <td class="u-text-right"><span class="currency-symbol">${getCurrencySymbol()}</span>${formatCurrency(totalSP)}</td>
+              <td class="u-text-right"><span class="currency-symbol">${getCurrencySymbol()}</span>${formatCurrency(grossTotalTP)}</td>
+              <td class="u-text-right"><span class="currency-symbol">${getCurrencySymbol()}</span>${formatCurrency(totalProfit)}</td>
             </tr>
           </tfoot>
         </table>`;
@@ -14232,8 +14232,8 @@ function renderReport() {
           <tr>
             <td>${name}</td>
             <td class="u-text-right">${data.qty}</td>
-            <td class="u-text-right"><span class="currency-symbol">$</span>${formatCurrency(data.revenue)}</td>
-            <td class="u-text-right"><span class="currency-symbol">$</span>${formatCurrency(profit)}</td>
+            <td class="u-text-right"><span class="currency-symbol">${getCurrencySymbol()}</span>${formatCurrency(data.revenue)}</td>
+            <td class="u-text-right"><span class="currency-symbol">${getCurrencySymbol()}</span>${formatCurrency(profit)}</td>
             <td class="u-text-right">${margin.toFixed(1)}%</td>
           </tr>`;
     }).join('');
@@ -14260,8 +14260,8 @@ function renderReport() {
             <tr class="u-bold">
               <td>ToTal</td>
               <td class="u-text-right">${totalQty}</td>
-              <td class="u-text-right"><span class="currency-symbol">$</span>${formatCurrency(totalRev)}</td>
-              <td class="u-text-right"><span class="currency-symbol">$</span>${formatCurrency(totalProfit)}</td>
+              <td class="u-text-right"><span class="currency-symbol">${getCurrencySymbol()}</span>${formatCurrency(totalRev)}</td>
+              <td class="u-text-right"><span class="currency-symbol">${getCurrencySymbol()}</span>${formatCurrency(totalProfit)}</td>
               <td class="u-text-right">${totalMargin.toFixed(1)}%</td>
             </tr>
           </tfoot>
@@ -14813,7 +14813,7 @@ async function clearAllAdjustments() {
   }
 
   const confirmed = await showAppConfirm(
-    `Clear ${adjustmentCount} adjustment record(s) totaling ${formatCurrency(transactionAdjustments + customerAdjustments)}? This will restore the related invoice and customer balances.`,
+    `Clear ${adjustmentCount} adjustment record(s) totaling ${getCurrencySymbol()}${formatCurrency(transactionAdjustments + customerAdjustments)}? This will restore the related invoice and customer balances.`,
     'Clear Adjustments',
     'Clear All',
     'Cancel'
@@ -15770,7 +15770,6 @@ async function saveSettings() {
   settings.defaultMarkup = parseFloat(document.getElementById('defaultMarkup').value) || 200;
   settings.taxRate = parseFloat(document.getElementById('taxRate').value) || 0;
   settings.invoiceDateFormat = document.getElementById('invoiceDateFormat')?.value || 'locale';
-  settings.invoiceCustomDateFormat = document.getElementById('invoiceCustomDateFormat')?.value.trim() || '';
   settings.loyaltyEnabled = document.getElementById('loyaltyEnabled')?.checked === true;
   settings.loyaltyEarnPointsPerCurrency = Number(document.getElementById('loyaltyEarnPointsPerCurrency')?.value);
   settings.loyaltyPointsPerCurrency = Number(document.getElementById('loyaltyPointsPerCurrency')?.value);
@@ -16043,7 +16042,6 @@ function showAdminNoticesOverlay(notices = []) {
   setVal('taxRate', settings.taxRate || 0);
   setVal('promoMessage', settings.promoMessage || '');
   setVal('invoiceDateFormat', settings.invoiceDateFormat || 'locale');
-  setVal('invoiceCustomDateFormat', settings.invoiceCustomDateFormat || '');
   setVal('loyaltyEarnPointsPerCurrency', settings.loyaltyEarnPointsPerCurrency ?? DEFAULT_LOYALTY_SETTINGS.loyaltyEarnPointsPerCurrency);
   setVal('loyaltyPointsPerCurrency', settings.loyaltyPointsPerCurrency ?? DEFAULT_LOYALTY_SETTINGS.loyaltyPointsPerCurrency);
   setVal('loyaltySilverSpendThreshold', settings.loyaltySilverSpendThreshold ?? DEFAULT_LOYALTY_SETTINGS.loyaltySilverSpendThreshold);
@@ -16713,6 +16711,7 @@ function populateCurrencies() {
     "Mex$": "MXN (Mexican Peso)",
     "S$": "SGD (Singapore Dollar)",
     "NZ$": "NZD (New Zealand Dollar)",
+    "₱": "PHP (Philippine Peso)",
     "AED": "AED (United Arab Emirates Dirham)",
     // African Currencies
     "DZD": "DZD (Algerian Dinar)",
@@ -16759,12 +16758,21 @@ function populateCurrencies() {
   };
   const select = document.getElementById('currency');
   select.innerHTML = ''; // Clear existing options
+  const placeholder = document.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = 'Currency';
+  placeholder.disabled = true;
+  select.appendChild(placeholder);
   for (const symbol in currencies) {
     const option = document.createElement('option');
     option.value = symbol;
     option.textContent = `${symbol} - ${currencies[symbol]}`;
     select.appendChild(option);
   }
+  select.onchange = () => {
+    settings.currency = select.value;
+    updateCurrencyDisplay();
+  };
 }
 
 // ===== Category Management =====
@@ -20469,7 +20477,7 @@ function renderPurchaseHistory() {
         <td>${entry.item || entry.itemName || '—'}${batchLabel}</td>
         <td class="u-text-right">${entry.qty ?? entry.quantity ?? 0}</td>
         <td>${escapeHtml(entry.paymentMethod || (entry.purchaseSource === 'internal' ? 'Cash' : 'External'))}</td>
-        <td class="u-text-right">${formatCurrency(amount)}</td>
+        <td class="u-text-right">${getCurrencySymbol()}${formatCurrency(amount)}</td>
         <td class="u-nowrap" style="text-align:center;">
           <button class="icon-btn" data-action-permission="purchases.edit" onclick="editPurchaseEntry('${entry.id}')" title="Edit">✏️</button>
           <button class="icon-btn" data-action-permission="purchases.delete" onclick="deletePurchaseEntry('${entry.id}')" title="Delete">🗑️</button>
@@ -20739,7 +20747,7 @@ function updateWastageLossSummary() {
   const qty = Number(qtyInput.value || 0);
   const cost = Number(costInput.value || 0);
   const total = qty * cost;
-  totalDisplay.textContent = `Total: ${formatCurrency(total)}`;
+  totalDisplay.textContent = `Total: ${getCurrencySymbol()}${formatCurrency(total)}`;
 }
 
 function clearWastageLossForm() {
@@ -20774,7 +20782,7 @@ function renderWastageLossHistory() {
         <td>${dateLabel}</td>
         <td>${entry.item || entry.itemName || '—'}</td>
         <td class="u-text-right">${entry.qty ?? entry.quantity ?? 0}</td>
-        <td class="u-text-right">${formatCurrency(amount)}</td>
+        <td class="u-text-right">${getCurrencySymbol()}${formatCurrency(amount)}</td>
         <td>${entry.note || '—'}</td>
         <td class="u-nowrap" style="text-align:center;">
           <button class="icon-btn" onclick="editWastageLossEntry('${entry.id}')" title="Edit">✏️</button>
@@ -20958,7 +20966,7 @@ function updateEditWastageTotal() {
   const cost = Number(document.getElementById('editWastageCost')?.value || 0);
   const total = qty * cost;
   const el = document.getElementById('editWastageTotalDisplay');
-  if (el) el.textContent = `Total: ${formatCurrency(total)}`;
+  if (el) el.textContent = `Total: ${getCurrencySymbol()}${formatCurrency(total)}`;
 }
 
 async function saveWastageEdit() {
@@ -21088,7 +21096,7 @@ function updateEditPurchaseTotal() {
   const cost = Number(document.getElementById('editPurchaseCost')?.value || 0);
   const total = qty * cost;
   const el = document.getElementById('editPurchaseTotalDisplay');
-  if (el) el.textContent = `Total: ${formatCurrency(total)}`;
+  if (el) el.textContent = `Total: ${getCurrencySymbol()}${formatCurrency(total)}`;
 }
 
 async function savePurchaseEdit() {
@@ -21401,7 +21409,7 @@ function previewPurchaseEntry(id) {
       <p><strong>Item / Service:</strong> ${entry.item || entry.itemName || '—'}</p>
       <p><strong>Type:</strong> ${entry.purchaseType || 'stock'}</p>
       <p><strong>Quantity:</strong> ${entry.qty ?? entry.quantity ?? 0}</p>
-      <p><strong>Total Amount:</strong> ${formatCurrency(amount)}</p>
+      <p><strong>Total Amount:</strong> ${getCurrencySymbol()}${formatCurrency(amount)}</p>
     </div>
   `;
   showAppAlert(html, 'Purchase Record Details');
@@ -21418,7 +21426,7 @@ function previewWastageLossEntry(id) {
       <p><strong>Date:</strong> ${dateLabel}</p>
       <p><strong>Stock Item:</strong> ${entry.item || entry.itemName || '—'}</p>
       <p><strong>Quantity:</strong> ${entry.qty ?? entry.quantity ?? 0}</p>
-      <p><strong>Cost / Loss Amount:</strong> ${formatCurrency(amount)}</p>
+      <p><strong>Cost / Loss Amount:</strong> ${getCurrencySymbol()}${formatCurrency(amount)}</p>
       <p><strong>Note:</strong> ${entry.note || '—'}</p>
     </div>
   `;
@@ -24896,10 +24904,10 @@ function showSaleSuccessCelebration(transaction, changeDue = 0) {
     syncNoticeEl.style.color = navigator.onLine ? '#166534' : '#b45309';
   }
 
-  document.getElementById('successTotalAmount').textContent = formatCurrency(transaction.total);
+  document.getElementById('successTotalAmount').textContent = `${getCurrencySymbol()}${formatCurrency(transaction.total)}`;
   const changeRow = document.getElementById('successChangeRow');
   if (transaction.paymentMethod === 'Cash' && changeDue > 0) {
-    document.getElementById('successChangeDue').textContent = formatCurrency(changeDue);
+    document.getElementById('successChangeDue').textContent = `${getCurrencySymbol()}${formatCurrency(changeDue)}`;
     changeRow.style.display = 'flex';
   } else {
     changeRow.style.display = 'none';
@@ -24949,7 +24957,7 @@ function triggerPushNotification(title, body) {
 }
 
 function notifyTransaction(tx, isFromOtherDevice = false) {
-  const formattedAmount = formatCurrency(tx.total);
+  const formattedAmount = `${getCurrencySymbol()}${formatCurrency(tx.total)}`;
   const method = tx.paymentMethod || 'Payment';
   const serverName = tx.customerName || 'Staff';
 
@@ -25085,7 +25093,7 @@ function getKioskProductId(product) {
 
 function getKioskProductLabel(product) {
   const price = Number(product?.price);
-  return `${String(product?.name || 'Menu item')} · ${formatCurrency(Number.isFinite(price) ? price : 0)}`;
+  return `${String(product?.name || 'Menu item')} · ${getCurrencySymbol()}${formatCurrency(Number.isFinite(price) ? price : 0)}`;
 }
 
 function isKioskProductImageUrl(image) {
@@ -25459,7 +25467,7 @@ function renderKioskOrderHistory(orders) {
     const total = document.createElement('td');
     total.className = 'kiosk-history-total';
     total.textContent = order.total !== undefined && order.total !== null && Number.isFinite(Number(order.total))
-      ? formatCurrency(Number(order.total))
+      ? `${getCurrencySymbol()}${formatCurrency(Number(order.total))}`
       : '—';
     row.append(orderNumber, placed, status, type, items, total);
     list.appendChild(row);
@@ -25642,7 +25650,7 @@ function renderKioskOrderCards(orders = null) {
       const total = document.createElement('strong');
       total.className = 'kiosk-order-card-total';
       total.textContent = order.total !== undefined && order.total !== null && Number.isFinite(Number(order.total))
-        ? formatCurrency(Number(order.total))
+        ? `${getCurrencySymbol()}${formatCurrency(Number(order.total))}`
         : 'Total unavailable';
       total.setAttribute('aria-label', `Order total: ${total.textContent}`);
       facts.appendChild(total);
@@ -25695,7 +25703,7 @@ function renderKioskOrderCards(orders = null) {
         const priceLabel = document.createElement('span');
         priceLabel.textContent = label;
         const priceValue = document.createElement('strong');
-        priceValue.textContent = formatCurrency(Number(amount));
+        priceValue.textContent = `${getCurrencySymbol()}${formatCurrency(Number(amount))}`;
         price.append(priceLabel, priceValue);
         pricingDetails.appendChild(price);
       });
