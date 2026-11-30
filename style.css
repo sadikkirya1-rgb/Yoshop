@@ -7019,7 +7019,8 @@ body.dark-mode #reportOutput table tfoot tr {
   scrollbar-width: thin;
 }
 
-#waterStationTab .water-station-date-filters {
+#waterStationTab .water-station-date-filters,
+#healthcareTab .healthcare-date-filters {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -7028,19 +7029,24 @@ body.dark-mode #reportOutput table tfoot tr {
 }
 
 #waterStationTab .water-station-date-filter-presets,
-#waterStationTab .water-station-custom-date-range {
+#waterStationTab .water-station-custom-date-range,
+#healthcareTab .water-station-date-filter-presets,
+#healthcareTab .water-station-custom-date-range {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
 
-#waterStationTab .water-station-custom-date-range[hidden] {
+#waterStationTab .water-station-custom-date-range[hidden],
+#healthcareTab .water-station-custom-date-range[hidden] {
   display: none;
 }
 
 #waterStationTab .water-station-range-button,
-#waterStationTab .water-station-range-apply {
+#waterStationTab .water-station-range-apply,
+#healthcareTab .water-station-range-button,
+#healthcareTab .water-station-range-apply {
   min-height: 32px;
   padding: 6px 11px;
   border: 1px solid var(--border-color);
@@ -7061,6 +7067,14 @@ body.dark-mode #reportOutput table tfoot tr {
   color: #fff;
 }
 
+#healthcareTab .water-station-range-button:hover,
+#healthcareTab .water-station-range-button.is-active,
+#healthcareTab .water-station-range-apply {
+  border-color: var(--healthcare-accent);
+  background: var(--healthcare-accent);
+  color: #fff;
+}
+
 #waterStationTab .water-station-custom-date-range label {
   display: flex;
   align-items: center;
@@ -7070,7 +7084,17 @@ body.dark-mode #reportOutput table tfoot tr {
   font-weight: 650;
 }
 
-#waterStationTab .water-station-custom-date-range input {
+#healthcareTab .water-station-custom-date-range label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  font-size: 0.78rem;
+  font-weight: 650;
+}
+
+#waterStationTab .water-station-custom-date-range input,
+#healthcareTab .water-station-custom-date-range input {
   min-height: 32px;
   padding: 5px 8px;
   border: 1px solid var(--border-color);
@@ -7079,6 +7103,45 @@ body.dark-mode #reportOutput table tfoot tr {
   color: var(--text);
   font: inherit;
   font-size: 0.78rem;
+}
+
+#healthcareTab .healthcare-appointment-form {
+  display: grid;
+  gap: 12px;
+  margin: 0 0 16px;
+}
+
+#healthcareTab .healthcare-appointment-form > button {
+  justify-self: start;
+}
+
+#healthcareTab .healthcare-appointment-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  align-items: end;
+  gap: 10px 12px;
+}
+
+#healthcareTab .healthcare-appointment-fields label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--text);
+  font-size: 0.85rem;
+  font-weight: 650;
+}
+
+#healthcareTab .healthcare-appointment-fields select,
+#healthcareTab .healthcare-appointment-fields input {
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  padding: 7px 9px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
 }
 
 #waterStationTab .water-station-summary > div {

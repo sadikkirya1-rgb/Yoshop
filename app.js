@@ -17720,6 +17720,8 @@ function setHealthcareView(view, tabButton) {
     const panel = document.getElementById(`healthcareView${name[0].toUpperCase()}${name.slice(1)}`);
     if (panel) panel.hidden = name !== view;
   });
+  initializeHealthcareDateFilters();
+  renderHealthcarePatients();
 }
 
 function handleHealthcareTabKeydown(event) {
@@ -17754,6 +17756,138 @@ function getHealthcareAppointments() {
   }).sort((a, b) => new Date(a.appointment.dateTime) - new Date(b.appointment.dateTime));
 }
 
+let healthcareDateFilter = { preset: 'all_time' };
+let healthcareCustomRangeOpen = false;
+
+const healthcareDateFilterContainers = [
+  'healthcareOverviewDateFilters',
+  'healthcarePatientsDateFilters',
+  'healthcareAppointmentsDateFilters',
+  'healthcareProvidersDateFilters',
+  'healthcareServicesDateFilters',
+  'healthcareBillingDateFilters',
+  'healthcarePrescriptionsDateFilters',
+  'healthcareReportsDateFilters',
+  'healthcarePrivacyDateFilters'
+];
+
+function updateHealthcareDateFilterControls() {
+  healthcareDateFilterContainers.forEach(id => {
+    const container = document.getElementById(id);
+    if (!container) return;
+    container.querySelectorAll('[data-healthcare-range]').forEach(button => {
+      const selected = button.dataset.healthcareRange === healthcareDateFilter.preset;
+      button.classList.toggle('is-active', selected);
+      button.setAttribute('aria-pressed', String(selected));
+      if (button.dataset.healthcareRange === 'custom') {
+        button.setAttribute('aria-expanded', String(healthcareCustomRangeOpen || selected));
+      }
+    });
+    const customRange = container.querySelector('.water-station-custom-date-range');
+    if (customRange) customRange.hidden = !(healthcareCustomRangeOpen || healthcareDateFilter.preset === 'custom');
+    if (healthcareDateFilter.preset === 'custom') {
+      const startInput = container.querySelector('[data-healthcare-start-date]');
+      const endInput = container.querySelector('[data-healthcare-end-date]');
+      if (startInput) startInput.value = healthcareDateFilter.startDate || '';
+      if (endInput) endInput.value = healthcareDateFilter.endDate || '';
+    }
+  });
+}
+
+function initializeHealthcareDateFilters() {
+  const rangeOptions = [
+    ['all_time', 'All Time'],
+    ['today', 'Today'],
+    ['last_week', 'Last week'],
+    ['last_month', 'Last Month'],
+    ['custom', 'Custom']
+  ];
+  healthcareDateFilterContainers.forEach(id => {
+    const container = document.getElementById(id);
+    if (!container || container.dataset.initialized) return;
+    container.innerHTML = `
+      <div class="water-station-date-filter-presets" role="group" aria-label="Filter Healthcare date range">
+        ${rangeOptions.map(([value, label]) => `<button type="button" class="water-station-range-button" data-healthcare-range="${value}"${value === 'custom' ? ` aria-controls="${id}CustomRange"` : ''}>${label}</button>`).join('')}
+      </div>
+      <div id="${id}CustomRange" class="water-station-custom-date-range" role="group" aria-label="Custom Healthcare date range" hidden>
+        <label for="${id}From">From <input id="${id}From" type="date" data-healthcare-start-date></label>
+        <label for="${id}To">To <input id="${id}To" type="date" data-healthcare-end-date></label>
+        <button type="button" class="water-station-range-apply" data-healthcare-apply-range>Apply</button>
+      </div>
+    `;
+    container.dataset.initialized = 'true';
+  });
+
+  const section = document.getElementById('healthcareTab');
+  if (section && !section.dataset.dateFilterEventsBound) {
+    section.addEventListener('click', event => {
+      const rangeButton = event.target.closest('[data-healthcare-range]');
+      if (rangeButton) {
+        const range = rangeButton.dataset.healthcareRange;
+        if (range === 'custom') {
+          healthcareCustomRangeOpen = true;
+          updateHealthcareDateFilterControls();
+          rangeButton.closest('.healthcare-date-filters')
+            ?.querySelector('[data-healthcare-start-date]')?.focus();
+          return;
+        }
+        healthcareDateFilter = { preset: range };
+        healthcareCustomRangeOpen = false;
+        renderHealthcarePatients();
+        return;
+      }
+
+      const applyButton = event.target.closest('[data-healthcare-apply-range]');
+      if (!applyButton) return;
+      const container = applyButton.closest('.healthcare-date-filters');
+      const startDate = container?.querySelector('[data-healthcare-start-date]')?.value || '';
+      const endDate = container?.querySelector('[data-healthcare-end-date]')?.value || '';
+      if (!startDate || !endDate || startDate > endDate) {
+        showAppAlert('Choose a valid start and end date for the custom range.', 'Invalid Date Range');
+        return;
+      }
+      healthcareDateFilter = { preset: 'custom', startDate, endDate };
+      healthcareCustomRangeOpen = true;
+      renderHealthcarePatients();
+    });
+    section.dataset.dateFilterEventsBound = 'true';
+  }
+  updateHealthcareDateFilterControls();
+}
+
+function filterHealthcareRecords(records, getDate) {
+  return filterWaterStationRecordsByDate(
+    (Array.isArray(records) ? records : []).map(record => ({
+      date: getDate(record),
+      value: record
+    })),
+    healthcareDateFilter
+  ).map(record => record.value);
+}
+
+function getHealthcareDateFilteredData() {
+  const patients = filterHealthcareRecords(getHealthcarePatients(), patient => (
+    patient.createdAt || patient.createdDate || patient.dateRegistered || patient.updatedAt
+  ));
+  const appointments = filterHealthcareRecords(getHealthcareAppointments(), entry => entry.appointment.dateTime);
+  const prescriptions = filterHealthcareRecords(getHealthcarePrescriptions(), entry => (
+    entry.prescription.date || entry.prescription.createdAt
+  ));
+  const billing = filterHealthcareRecords(getHealthcareBillingRows(), row => (
+    row.transaction.date || row.transaction.invoiceDate || row.transaction.createdAt
+  ));
+  const providers = filterHealthcareRecords(getHealthcareProviders(), provider => (
+    provider.createdAt || provider.updatedAt
+  ));
+  const services = filterHealthcareRecords(getHealthcareServices(), service => (
+    service.createdAt || service.updatedAt
+  ));
+  const audit = filterHealthcareRecords(auditTrail.filter(isHealthcareAuditEntry), entry => (
+    entry.timestamp || entry.date || entry.createdAt
+  ));
+  return { patients, appointments, prescriptions, billing, providers, services, audit };
+}
+
 function renderHealthcareSummary(elementId, cards) {
   const summary = document.getElementById(elementId);
   if (!summary) return;
@@ -17781,9 +17915,8 @@ function renderHealthcareSummary(elementId, cards) {
   `).join('');
 }
 
-function renderHealthcareSummaries(appointments = getHealthcareAppointments()) {
-  const patients = getHealthcarePatients();
-  const prescriptions = getHealthcarePrescriptions();
+function renderHealthcareSummaries() {
+  const { patients, appointments, prescriptions, billing, providers, services, audit } = getHealthcareDateFilteredData();
   const now = Date.now();
   const upcoming = appointments.filter(({ appointment }) => (
     appointment.status === 'scheduled' && new Date(appointment.dateTime).getTime() >= now
@@ -17795,34 +17928,37 @@ function renderHealthcareSummaries(appointments = getHealthcareAppointments()) {
   const patientsWithContact = patients.filter(patient => (
     patient.whatsapp || patient.email || patient.contact || patient.phone
   )).length;
-  const billing = getHealthcareBillingRows();
   const outstanding = billing.reduce((total, row) => total + row.balance, 0);
 
   renderHealthcareSummary('healthcareOverviewSummary', [
     { icon: '👤', value: patientCount, label: 'Registered patients' },
     { icon: '📅', value: appointments.length, label: 'Total appointments' },
     { icon: '⏳', value: upcoming, label: 'Upcoming appointments' },
-    { icon: '✓', value: checkedIn, label: 'Checked in' },
-    ...(settings?.pharmacyMode === true ? [{ icon: '℞', value: prescriptions.filter(entry => ['pending', 'verified', 'partially_dispensed'].includes(entry.prescription.status)).length, label: 'Open prescriptions' }] : [])
+    { icon: '✔', value: completed, label: 'Completed appointments' }
   ]);
   renderHealthcareSummary('healthcarePatientsSummary', [
     { icon: '👤', value: patientCount, label: 'Registered patients' },
     { icon: '☎', value: patientsWithContact, label: 'With contact details' },
-    { icon: '🎂', value: profilesWithBirthDate, label: 'With date of birth' }
+    { icon: '🎂', value: profilesWithBirthDate, label: 'With date of birth' },
+    { icon: '📅', value: appointments.length, label: 'Appointments in range' }
   ]);
   renderHealthcareSummary('healthcareAppointmentsSummary', [
     { icon: '📅', value: appointments.length, label: 'Total appointments' },
-    { icon: '⏳', value: upcoming, label: 'Upcoming' },
+    { icon: '⏳', value: appointments.filter(({ appointment }) => appointment.status === 'scheduled').length, label: 'Scheduled' },
     { icon: '✓', value: checkedIn, label: 'Checked in' },
     { icon: '✔', value: completed, label: 'Completed' }
   ]);
   renderHealthcareSummary('healthcareProvidersSummary', [
-    { icon: '🩺', value: getHealthcareProviders().filter(provider => provider.active !== false).length, label: 'Active providers' },
-    { icon: '📅', value: appointments.filter(entry => entry.appointment.status === 'scheduled').length, label: 'Scheduled appointments' }
+    { icon: '🩺', value: providers.filter(provider => provider.active !== false).length, label: 'Active providers' },
+    { icon: '📅', value: appointments.filter(entry => entry.appointment.providerId).length, label: 'Appointments with provider' },
+    { icon: '✓', value: providers.filter(provider => String(provider.availability || '').trim()).length, label: 'With availability notes' },
+    { icon: '⛔', value: providers.filter(provider => provider.active === false).length, label: 'Inactive providers' }
   ]);
   renderHealthcareSummary('healthcareServicesSummary', [
-    { icon: '⚕', value: getHealthcareServices().filter(service => service.active !== false).length, label: 'Active services' },
-    { icon: '📅', value: appointments.filter(entry => entry.appointment.serviceId).length, label: 'Appointments with service' }
+    { icon: '⚕', value: services.filter(service => service.active !== false).length, label: 'Active services' },
+    { icon: '📅', value: appointments.filter(entry => entry.appointment.serviceId).length, label: 'Appointments with service' },
+    { icon: '⏱', value: services.length ? Math.round(services.reduce((total, service) => total + (Number(service.durationMinutes) || 0), 0) / services.length) : 0, label: 'Average duration (min)' },
+    { icon: '💰', value: formatCurrency(services.reduce((total, service) => total + (Number(service.fee) || 0), 0)), label: 'Combined standard fees' }
   ]);
   renderHealthcareSummary('healthcareBillingSummary', [
     { icon: '🧾', value: billing.length, label: 'Patient invoices' },
@@ -17833,7 +17969,7 @@ function renderHealthcareSummaries(appointments = getHealthcareAppointments()) {
   renderHealthcareSummary('healthcarePrescriptionsSummary', [
     { icon: '℞', value: prescriptions.length, label: 'Total prescriptions' },
     { icon: '⏳', value: prescriptions.filter(entry => entry.prescription.status === 'pending').length, label: 'Pending review' },
-    { icon: '✓', value: prescriptions.filter(entry => entry.prescription.status === 'verified').length, label: 'Verified' },
+    { icon: '✓', value: prescriptions.filter(entry => ['verified', 'partially_dispensed'].includes(entry.prescription.status)).length, label: 'Verified / in progress' },
     { icon: '✔', value: prescriptions.filter(entry => entry.prescription.status === 'dispensed').length, label: 'Dispensed' }
   ]);
   renderHealthcareSummary('healthcareReportsSummary', [
@@ -17843,12 +17979,16 @@ function renderHealthcareSummaries(appointments = getHealthcareAppointments()) {
     { icon: '💰', value: formatCurrency(outstanding), label: 'Outstanding' }
   ]);
   renderHealthcareSummary('healthcarePrivacySummary', [
-    { icon: '🔐', value: 'Role-based', label: 'Staff access' },
-    { icon: '🧾', value: auditTrail.filter(isHealthcareAuditEntry).length, label: 'Healthcare audit events' }
+    { icon: '🧾', value: audit.length, label: 'Healthcare audit events' },
+    { icon: '℞', value: audit.filter(entry => /prescription/i.test(entry.eventType || entry.type || '')).length, label: 'Prescription events' },
+    { icon: '📅', value: audit.filter(entry => /appointment/i.test(entry.eventType || entry.type || '')).length, label: 'Appointment events' },
+    { icon: '👤', value: audit.filter(entry => /patient/i.test(entry.eventType || entry.type || '')).length, label: 'Patient record events' }
   ]);
 }
 
 function renderHealthcarePatients() {
+  initializeHealthcareDateFilters();
+  renderHealthcareSummaries();
   const tbody = document.getElementById('healthcarePatientListBody');
   if (!tbody) return;
   if (!canAccessHealthcareView('patients')) {
@@ -17862,7 +18002,8 @@ function renderHealthcarePatients() {
     renderHealthcareAudit();
     return;
   }
-  const patients = getHealthcarePatients().map(patient => ({ patient, index: customers.indexOf(patient) }));
+  const filteredPatients = getHealthcareDateFilteredData().patients;
+  const patients = filteredPatients.map(patient => ({ patient, index: customers.indexOf(patient) }));
   const patientSearch = document.querySelector('[data-table-controls="healthcarePatientListBody"] [data-table-search]')?.value.trim().toLowerCase() || '';
   const visiblePatients = patients.filter(({ patient }) => !patientSearch || [
     patient.name,
@@ -17874,13 +18015,14 @@ function renderHealthcarePatients() {
     const patientId = String(getEnterpriseRecordId(patient) || '');
     const dateOfBirth = patient.patientProfile?.dateOfBirth || '';
     const contact = patient.whatsapp || patient.email || patient.contact || patient.phone || '';
+    const tableFilterValues = contact ? 'with_contact' : 'no_contact';
     const patientActions = [
       canManageHealthcareRecords() ? `<button class="icon-btn" title="Edit patient" onclick="editHealthcarePatient(${index}); event.stopPropagation();">✏️</button>` : '',
       canPerformAction('healthcare.write') || canPerformAction('customers.delete')
         ? `<button class="icon-btn" title="Delete patient" onclick="deleteHealthcarePatient('${escapeJsString(patientId)}'); event.stopPropagation();">🗑️</button>`
         : ''
     ].join('');
-    return `<tr>
+    return `<tr data-table-filter-values="${tableFilterValues}">
       <td>${rowIndex + 1}</td>
       <td>${escapeHtml(patient.name || '')}</td>
       <td>${escapeHtml(dateOfBirth)}</td>
@@ -17950,7 +18092,13 @@ async function saveHealthcareProvider() {
       specialty: document.getElementById('healthcareProviderSpecialty').value,
       availability: document.getElementById('healthcareProviderAvailability').value
     });
-    providers[index >= 0 ? index : providers.length] = { ...existing, ...provider };
+    const updatedAt = new Date().toISOString();
+    providers[index >= 0 ? index : providers.length] = {
+      ...existing,
+      ...provider,
+      createdAt: existing?.createdAt || updatedAt,
+      updatedAt
+    };
     await saveHealthcareSettingsList('healthcareProviders', providers);
     toggleHealthcareProviderForm(false);
     auditMutation(existing ? 'healthcare_provider_updated' : 'healthcare_provider_created', 'healthcare', { providerId: provider.id });
@@ -18005,7 +18153,13 @@ async function saveHealthcareService() {
       durationMinutes: document.getElementById('healthcareServiceDuration').value,
       fee: document.getElementById('healthcareServiceFee').value
     });
-    services[index >= 0 ? index : services.length] = { ...existing, ...service };
+    const updatedAt = new Date().toISOString();
+    services[index >= 0 ? index : services.length] = {
+      ...existing,
+      ...service,
+      createdAt: existing?.createdAt || updatedAt,
+      updatedAt
+    };
     await saveHealthcareSettingsList('healthcareServices', services);
     toggleHealthcareServiceForm(false);
     auditMutation(existing ? 'healthcare_service_updated' : 'healthcare_service_created', 'healthcare', { serviceId: service.id });
@@ -18038,10 +18192,11 @@ function renderHealthcareProviders() {
     body.replaceChildren();
     return;
   }
-  const providers = getHealthcareProviders();
-  body.innerHTML = providers.length ? providers.map((provider, index) => {
-    const appointmentCount = getHealthcareAppointments().filter(entry => entry.appointment.providerId === provider.id).length;
-    return `<tr>
+  const { providers, appointments } = getHealthcareDateFilteredData();
+  body.innerHTML = providers.length ? providers.map(provider => {
+    const index = getHealthcareProviders().indexOf(provider);
+    const appointmentCount = appointments.filter(entry => entry.appointment.providerId === provider.id).length;
+    return `<tr data-table-filter-values="${provider.active === false ? 'inactive' : 'active'}">
       <td>${escapeHtml(provider.name || '')}</td>
       <td>${escapeHtml(provider.specialty || '')}</td>
       <td>${escapeHtml(provider.availability || 'Not specified')}</td>
@@ -18060,12 +18215,13 @@ function renderHealthcareServices() {
     body.replaceChildren();
     return;
   }
-  const services = getHealthcareServices();
-  body.innerHTML = services.length ? services.map((service, index) => {
+  const services = getHealthcareDateFilteredData().services;
+  body.innerHTML = services.length ? services.map(service => {
+    const index = getHealthcareServices().indexOf(service);
     const providerNames = (service.providerIds || [])
       .map(id => getHealthcareProviders().find(provider => provider.id === id)?.name)
       .filter(Boolean).join(', ');
-    return `<tr>
+    return `<tr data-table-filter-values="${service.active === false ? 'inactive' : 'active'}">
       <td>${escapeHtml(service.name || '')}</td>
       <td>${Number(service.durationMinutes) || 0} min</td>
       <td>${escapeHtml(getCurrencySymbol())}${formatCurrency(Number(service.fee) || 0)}</td>
@@ -18128,10 +18284,10 @@ function renderHealthcareBilling() {
     String(getEnterpriseRecordId(patient) || ''),
     patient
   ]));
-  const rows = getHealthcareBillingRows();
+  const rows = getHealthcareDateFilteredData().billing;
   body.innerHTML = rows.length ? rows.map(({ transaction, total, amountPaid, balance }) => {
     const date = new Date(transaction.date);
-    return `<tr>
+    return `<tr data-table-filter-values="${balance > 0 ? 'outstanding' : 'paid'}">
       <td>${escapeHtml(Number.isFinite(date.getTime()) ? date.toLocaleDateString() : '—')}</td>
       <td>${escapeHtml(patientsById.get(String(transaction.customerId))?.name || transaction.customerNameReal || 'Patient')}</td>
       <td>${escapeHtml(transaction.invoiceNumber || transaction.id || '—')}</td>
@@ -18150,16 +18306,14 @@ function renderHealthcareReports() {
     target.replaceChildren();
     return;
   }
-  const appointments = getHealthcareAppointments();
-  const billing = getHealthcareBillingRows();
-  const prescriptions = getHealthcarePrescriptions();
+  const { patients, appointments, billing, prescriptions } = getHealthcareDateFilteredData();
   const totalBilled = billing.reduce((total, row) => total + row.total, 0);
   const totalPaid = billing.reduce((total, row) => total + row.amountPaid, 0);
   const totalOutstanding = billing.reduce((total, row) => total + row.balance, 0);
   target.innerHTML = `<div class="u-overflow-x-auto"><table class="table-excel">
     <thead><tr><th>Measure</th><th>Count / amount</th></tr></thead>
     <tbody>
-      <tr><td>Registered patients</td><td>${getHealthcarePatients().length}</td></tr>
+      <tr><td>Registered patients</td><td>${patients.length}</td></tr>
       <tr><td>Scheduled appointments</td><td>${appointments.filter(entry => entry.appointment.status === 'scheduled').length}</td></tr>
       <tr><td>Completed appointments</td><td>${appointments.filter(entry => entry.appointment.status === 'completed').length}</td></tr>
       <tr><td>Prescriptions awaiting review</td><td>${prescriptions.filter(entry => entry.prescription.status === 'pending').length}</td></tr>
@@ -18316,7 +18470,7 @@ function renderHealthcarePrescriptions() {
     return;
   }
   populateHealthcarePrescriptionFormOptions();
-  const records = getHealthcarePrescriptions();
+  const records = getHealthcareDateFilteredData().prescriptions;
   body.innerHTML = records.length ? records.map(({ patient, prescription }) => {
     const patientId = String(getEnterpriseRecordId(patient) || '');
     const dispensed = Number(prescription.dispensedQuantity) || 0;
@@ -18328,7 +18482,7 @@ function renderHealthcarePrescriptions() {
       && canPerformAction('pharmacy.prescriptions.review')) {
       actions += `<button class="btn btn-secondary" type="button" onclick="updateHealthcarePrescription('${escapeJsString(patientId)}', '${escapeJsString(prescription.id)}', 'cancelled')">Cancel</button>`;
     }
-    return `<tr>
+    return `<tr data-table-filter-values="${escapeHtml(String(prescription.status || 'pending'))}">
       <td>${escapeHtml(prescription.date || '')}</td>
       <td>${escapeHtml(patient.name || prescription.patientName || '')}</td>
       <td>${escapeHtml(prescription.prescriberName || '')}</td>
@@ -18400,12 +18554,16 @@ function renderHealthcareAudit() {
     body.replaceChildren();
     return;
   }
-  const events = auditTrail.filter(isHealthcareAuditEntry).slice(-50).reverse();
+  const events = getHealthcareDateFilteredData().audit.slice(-50).reverse();
   body.innerHTML = events.length ? events.map(entry => {
     const details = entry.details && typeof entry.details === 'object' ? entry.details : {};
     const reference = details.prescriptionId || details.patientId || details.appointmentId || details.providerId || details.serviceId || '';
     const date = new Date(entry.timestamp);
-    return `<tr><td>${escapeHtml(Number.isFinite(date.getTime()) ? date.toLocaleString() : '—')}</td>
+    const eventType = String(entry.eventType || entry.type || '');
+    const filterValues = /prescription/i.test(eventType) ? 'prescription'
+      : /appointment/i.test(eventType) ? 'appointment'
+        : /patient/i.test(eventType) ? 'patient' : 'other';
+    return `<tr data-table-filter-values="${filterValues}"><td>${escapeHtml(Number.isFinite(date.getTime()) ? date.toLocaleString() : '—')}</td>
       <td>${escapeHtml(entry.eventType || entry.type || '')}</td>
       <td>${escapeHtml(entry.staffId || entry.changedBy || '')}</td>
       <td>${escapeHtml(reference)}</td></tr>`;
@@ -18552,7 +18710,7 @@ function renderClinicAppointments() {
   if (scheduleButton) scheduleButton.disabled = patientsWithIds.length === 0
     || !canPerformAction('healthcare.appointments.write');
 
-  const appointments = getHealthcareAppointments();
+  const appointments = getHealthcareDateFilteredData().appointments;
   renderHealthcareSummaries(appointments);
 
   tbody.innerHTML = appointments.length
@@ -18577,7 +18735,7 @@ function renderClinicAppointments() {
           ? `<button class="btn btn-secondary" type="button" data-action-permission="healthcare.appointments.write" onclick="updateClinicAppointmentStatus(${patientIndex}, ${appointmentIndex}, 'completed')">Complete</button>
              <button class="btn btn-secondary" type="button" data-action-permission="healthcare.appointments.write" onclick="updateClinicAppointmentStatus(${patientIndex}, ${appointmentIndex}, 'cancelled')">Cancel</button>`
           : '';
-      return `<tr>
+      return `<tr data-table-filter-values="${status}">
         <td>${escapeHtml(dateLabel)}</td>
         <td>${escapeHtml(patient.name || 'Patient')}</td>
         <td>${escapeHtml(appointment.providerName || '')}</td>
@@ -18593,7 +18751,8 @@ function renderClinicAppointments() {
   renderHealthcareReports();
 }
 
-function scheduleClinicAppointment() {
+function scheduleClinicAppointment(event) {
+  event?.preventDefault();
   if (settings?.clinicMode !== true) return showAppAlert('Enable Clinic mode to schedule appointments.', 'Clinic Mode Required');
   if (!requireHealthcarePermission('healthcare.appointments.write', 'customers.edit', 'patient appointments')) return;
 
@@ -22660,9 +22819,10 @@ function applyDataTableControls(toolbar, resetPage = false) {
   rows.forEach(row => {
     const rowText = String(row.textContent || '').toLowerCase();
     const isService = rowText.includes('service');
+    const filterText = String(row.dataset.tableFilterValues || rowText).toLowerCase();
     const matchesFilter = filterValue === 'all'
       || (filterValue === 'product' && !isService)
-      || rowText.includes(filterValue);
+      || filterText.includes(filterValue);
     const matchesCustomerFilter = !customerFilterDataKey || row.dataset[customerFilterDataKey] === 'true';
     const matchesCompany = companyFilterValue === 'all'
       || row.dataset.customerCompany === companyFilterValue.slice('company:'.length);

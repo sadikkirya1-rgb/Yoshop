@@ -1239,6 +1239,7 @@
           <button type="button" class="healthcare-tab" id="healthcareTabPrivacy" role="tab" aria-selected="false" aria-controls="healthcareViewPrivacy" tabindex="-1" data-healthcare-view="privacy" onclick="setHealthcareView('privacy', this)">Privacy &amp; Access</button>
         </div>
         <div id="healthcareViewOverview" class="healthcare-view" role="tabpanel" aria-labelledby="healthcareTabOverview" tabindex="0">
+          <div id="healthcareOverviewDateFilters" class="healthcare-date-filters"></div>
           <div id="healthcareOverviewSummary" class="healthcare-summary" role="region" aria-label="Healthcare overview metrics"></div>
           <div class="healthcare-quick-actions">
             <div>
@@ -1253,6 +1254,7 @@
           </div>
         </div>
         <div id="healthcareViewPatients" class="healthcare-view" role="tabpanel" aria-labelledby="healthcareTabPatients" tabindex="0" hidden>
+          <div id="healthcarePatientsDateFilters" class="healthcare-date-filters"></div>
           <div id="healthcarePatientsSummary" class="healthcare-summary" role="region" aria-label="Patient summary metrics"></div>
           <div class="form-panel">
             <div id="healthcarePatientFormContainer" style="display:none;">
@@ -1285,9 +1287,11 @@
               <div><h4>Patients</h4><p>Patient contact information and registration details.</p></div>
               <button class="btn" type="button" data-action-permission="healthcare.write" onclick="toggleHealthcarePatientForm(true)">➕ Register Patient</button>
             </div>
-            <div class="data-table-toolbar" data-table-controls="healthcarePatientListBody">
+            <div class="data-table-toolbar" data-table-controls="healthcarePatientListBody" data-filter-options="all:All patients|with_contact:With contact|no_contact:No contact">
               <input type="search" data-table-search placeholder="Search patients..." aria-label="Search patients">
+              <button type="button" class="btn btn-secondary" data-table-filter-toggle>Filters</button>
               <button type="button" class="btn btn-secondary" data-table-reset>Clear</button>
+              <div class="data-table-filter-panel" data-table-filter-panel></div>
             </div>
             <div class="u-overflow-x-auto">
               <table class="u-mt-15 table-excel">
@@ -1298,21 +1302,34 @@
           </div>
         </div>
         <div id="healthcareViewAppointments" class="healthcare-view" role="tabpanel" aria-labelledby="healthcareTabAppointments" tabindex="0" hidden>
+          <div id="healthcareAppointmentsDateFilters" class="healthcare-date-filters"></div>
           <div id="healthcareAppointmentsSummary" class="healthcare-summary" role="region" aria-label="Appointment summary metrics"></div>
           <div id="clinicAppointmentWorkspace" class="form-panel clinic-appointment-workspace">
             <div class="healthcare-view-heading">
               <div><h4>Clinic appointments</h4><p>Basic scheduling and check-in only. Do not enter diagnoses or sensitive clinical notes.</p></div>
             </div>
-            <div class="input-row">
-              <label for="clinicAppointmentPatient">Patient</label>
-              <select id="clinicAppointmentPatient"></select>
-              <label for="clinicAppointmentProvider">Provider (optional)</label>
-              <select id="clinicAppointmentProvider"></select>
-              <label for="clinicAppointmentService">Service (optional)</label>
-              <select id="clinicAppointmentService"></select>
-              <label for="clinicAppointmentDateTime">Date and time</label>
-              <input type="datetime-local" id="clinicAppointmentDateTime">
-              <button class="btn" id="scheduleClinicAppointmentButton" type="button" data-action-permission="healthcare.appointments.write" onclick="scheduleClinicAppointment()">Schedule appointment</button>
+            <form id="clinicAppointmentForm" class="healthcare-appointment-form" onsubmit="scheduleClinicAppointment(event)">
+              <button class="btn" id="scheduleClinicAppointmentButton" type="submit" data-action-permission="healthcare.appointments.write">Schedule appointment</button>
+              <div class="healthcare-appointment-fields">
+                <label for="clinicAppointmentPatient">Patient
+                  <select id="clinicAppointmentPatient" required></select>
+                </label>
+                <label for="clinicAppointmentProvider">Provider (optional)
+                  <select id="clinicAppointmentProvider"></select>
+                </label>
+                <label for="clinicAppointmentService">Service (optional)
+                  <select id="clinicAppointmentService"></select>
+                </label>
+                <label for="clinicAppointmentDateTime">Date and time
+                  <input type="datetime-local" id="clinicAppointmentDateTime" required>
+                </label>
+              </div>
+            </form>
+            <div class="data-table-toolbar" data-table-controls="clinicAppointmentListBody" data-filter-options="all:All appointments|scheduled:Scheduled|checked_in:Checked in|completed:Completed|cancelled:Cancelled">
+              <input type="search" data-table-search placeholder="Search appointments..." aria-label="Search appointments">
+              <button type="button" class="btn btn-secondary" data-table-filter-toggle>Filters</button>
+              <button type="button" class="btn btn-secondary" data-table-reset>Clear</button>
+              <div class="data-table-filter-panel" data-table-filter-panel></div>
             </div>
             <div class="u-overflow-x-auto">
               <table class="table-excel">
@@ -1323,6 +1340,7 @@
           </div>
         </div>
         <div id="healthcareViewProviders" class="healthcare-view" role="tabpanel" aria-labelledby="healthcareTabProviders" tabindex="0" hidden>
+          <div id="healthcareProvidersDateFilters" class="healthcare-date-filters"></div>
           <div id="healthcareProvidersSummary" class="healthcare-summary" role="region" aria-label="Provider summary metrics"></div>
           <div class="form-panel">
             <div class="healthcare-view-heading">
@@ -1341,6 +1359,12 @@
                 <button class="btn btn-secondary" type="button" onclick="toggleHealthcareProviderForm(false)">Cancel</button>
               </div>
             </div>
+            <div class="data-table-toolbar" data-table-controls="healthcareProvidersBody" data-filter-options="all:All providers|active:Active|inactive:Inactive">
+              <input type="search" data-table-search placeholder="Search providers..." aria-label="Search providers">
+              <button type="button" class="btn btn-secondary" data-table-filter-toggle>Filters</button>
+              <button type="button" class="btn btn-secondary" data-table-reset>Clear</button>
+              <div class="data-table-filter-panel" data-table-filter-panel></div>
+            </div>
             <div class="u-overflow-x-auto"><table class="table-excel">
               <thead><tr><th>Provider</th><th>Specialty / role</th><th>Availability</th><th>Appointments</th><th>Actions</th></tr></thead>
               <tbody id="healthcareProvidersBody"></tbody>
@@ -1348,6 +1372,7 @@
           </div>
         </div>
         <div id="healthcareViewServices" class="healthcare-view" role="tabpanel" aria-labelledby="healthcareTabServices" tabindex="0" hidden>
+          <div id="healthcareServicesDateFilters" class="healthcare-date-filters"></div>
           <div id="healthcareServicesSummary" class="healthcare-summary" role="region" aria-label="Service summary metrics"></div>
           <div class="form-panel">
             <div class="healthcare-view-heading">
@@ -1366,6 +1391,12 @@
                 <button class="btn btn-secondary" type="button" onclick="toggleHealthcareServiceForm(false)">Cancel</button>
               </div>
             </div>
+            <div class="data-table-toolbar" data-table-controls="healthcareServicesBody" data-filter-options="all:All services|active:Active|inactive:Inactive">
+              <input type="search" data-table-search placeholder="Search services..." aria-label="Search services">
+              <button type="button" class="btn btn-secondary" data-table-filter-toggle>Filters</button>
+              <button type="button" class="btn btn-secondary" data-table-reset>Clear</button>
+              <div class="data-table-filter-panel" data-table-filter-panel></div>
+            </div>
             <div class="u-overflow-x-auto"><table class="table-excel">
               <thead><tr><th>Service</th><th>Duration</th><th>Standard fee</th><th>Providers</th><th>Actions</th></tr></thead>
               <tbody id="healthcareServicesBody"></tbody>
@@ -1373,9 +1404,16 @@
           </div>
         </div>
         <div id="healthcareViewBilling" class="healthcare-view" role="tabpanel" aria-labelledby="healthcareTabBilling" tabindex="0" hidden>
+          <div id="healthcareBillingDateFilters" class="healthcare-date-filters"></div>
           <div id="healthcareBillingSummary" class="healthcare-summary" role="region" aria-label="Healthcare billing summary"></div>
           <div class="form-panel">
             <div class="healthcare-view-heading"><div><h4>Patient billing</h4><p>Read-only links to existing patient invoices and payments. Create and settle invoices through the existing Sales and Invoices workflow.</p></div></div>
+            <div class="data-table-toolbar" data-table-controls="healthcareBillingBody" data-filter-options="all:All invoices|paid:Paid|outstanding:Outstanding">
+              <input type="search" data-table-search placeholder="Search patient invoices..." aria-label="Search patient invoices">
+              <button type="button" class="btn btn-secondary" data-table-filter-toggle>Filters</button>
+              <button type="button" class="btn btn-secondary" data-table-reset>Clear</button>
+              <div class="data-table-filter-panel" data-table-filter-panel></div>
+            </div>
             <div class="u-overflow-x-auto"><table class="table-excel">
               <thead><tr><th>Date</th><th>Patient</th><th>Invoice</th><th>Total</th><th>Paid</th><th>Balance</th><th>Action</th></tr></thead>
               <tbody id="healthcareBillingBody"></tbody>
@@ -1383,6 +1421,7 @@
           </div>
         </div>
         <div id="healthcareViewPrescriptions" class="healthcare-view" role="tabpanel" aria-labelledby="healthcareTabPrescriptions" tabindex="0" hidden>
+          <div id="healthcarePrescriptionsDateFilters" class="healthcare-date-filters"></div>
           <div id="healthcarePrescriptionsSummary" class="healthcare-summary" role="region" aria-label="Prescription summary metrics"></div>
           <div class="form-panel">
             <div class="healthcare-view-heading">
@@ -1404,6 +1443,12 @@
                 <button class="btn btn-secondary" type="button" onclick="toggleHealthcarePrescriptionForm(false)">Cancel</button>
               </div>
             </div>
+            <div class="data-table-toolbar" data-table-controls="healthcarePrescriptionsBody" data-filter-options="all:All prescriptions|pending:Pending|verified:Verified|partially_dispensed:Partially dispensed|dispensed:Dispensed|cancelled:Cancelled">
+              <input type="search" data-table-search placeholder="Search prescriptions..." aria-label="Search prescriptions">
+              <button type="button" class="btn btn-secondary" data-table-filter-toggle>Filters</button>
+              <button type="button" class="btn btn-secondary" data-table-reset>Clear</button>
+              <div class="data-table-filter-panel" data-table-filter-panel></div>
+            </div>
             <div class="u-overflow-x-auto"><table class="table-excel">
               <thead><tr><th>Date</th><th>Patient</th><th>Prescriber</th><th>Medicine</th><th>Quantity</th><th>Dispensed</th><th>Status</th><th>Actions</th></tr></thead>
               <tbody id="healthcarePrescriptionsBody"></tbody>
@@ -1411,10 +1456,12 @@
           </div>
         </div>
         <div id="healthcareViewReports" class="healthcare-view" role="tabpanel" aria-labelledby="healthcareTabReports" tabindex="0" hidden>
+          <div id="healthcareReportsDateFilters" class="healthcare-date-filters"></div>
           <div id="healthcareReportsSummary" class="healthcare-summary" role="region" aria-label="Healthcare report summary"></div>
           <div class="form-panel"><h4>Operational report</h4><p class="u-fs-08 u-text-muted">Counts and financial totals are aggregated from existing appointment, prescription, and invoice records. No diagnoses or clinical outcome reports are collected.</p><div id="healthcareReportsContent"></div></div>
         </div>
         <div id="healthcareViewPrivacy" class="healthcare-view" role="tabpanel" aria-labelledby="healthcareTabPrivacy" tabindex="0" hidden>
+          <div id="healthcarePrivacyDateFilters" class="healthcare-date-filters"></div>
           <div id="healthcarePrivacySummary" class="healthcare-summary" role="region" aria-label="Privacy and access summary"></div>
           <div class="form-panel">
             <h4>Privacy &amp; access</h4>
@@ -1427,6 +1474,12 @@
             </ul>
             <button type="button" class="btn btn-secondary" onclick="showTab('staffTab', document.querySelector('nav button[onclick*=\\'staffTab\\']'))">Manage staff permissions</button>
             <h4 class="u-mt-15">Healthcare access and change history</h4>
+            <div class="data-table-toolbar" data-table-controls="healthcareAuditBody" data-filter-options="all:All events|prescription:Prescription events|appointment:Appointment events|patient:Patient events">
+              <input type="search" data-table-search placeholder="Search audit history..." aria-label="Search Healthcare audit history">
+              <button type="button" class="btn btn-secondary" data-table-filter-toggle>Filters</button>
+              <button type="button" class="btn btn-secondary" data-table-reset>Clear</button>
+              <div class="data-table-filter-panel" data-table-filter-panel></div>
+            </div>
             <div class="u-overflow-x-auto"><table class="table-excel">
               <thead><tr><th>Time</th><th>Event</th><th>Staff</th><th>Record reference</th></tr></thead>
               <tbody id="healthcareAuditBody"></tbody>
