@@ -3620,16 +3620,42 @@ body.dark-mode tr.u-cursor-pointer:hover {
   flex-direction: column;
 }
 
+#restaurantDetailsSettings .business-details-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 10px;
+}
+
+#restaurantDetailsSettings .business-details-fields .input-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  margin: 0;
+  min-width: 0;
+}
+
+#restaurantDetailsSettings .business-details-fields input,
+#restaurantDetailsSettings .business-details-fields select {
+  flex: 0 0 30px;
+  height: 30px;
+  min-height: 30px;
+  padding: 2px 8px;
+  line-height: 1.2;
+}
+
 .business-mode-options {
   display: grid;
   gap: 8px;
   margin: 0 0 12px;
 }
 
-#businessModeSettings .business-mode-header-save {
-  flex: 0 0 auto;
-  margin: 0 8px;
-  padding: 6px 9px;
+#settingsTab .business-mode-save {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: block;
+  margin: 16px 0 0 auto;
   white-space: nowrap;
 }
 

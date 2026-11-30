@@ -155,6 +155,7 @@ test('business type controls have their own settings accordion outside Business 
   const modeSection = html.slice(modeStart, securityStart);
 
   assert.ok(detailsStart >= 0 && modeStart > detailsStart && securityStart > modeStart);
+  assert.match(detailsSection, /class="business-details-fields"/);
   assert.doesNotMatch(detailsSection, /id="(?:businessType|businessCategory|businessProfile|serviceMode|waterRefillingMode)"/);
   assert.match(modeSection, /class="settings-header">Business Type &amp; Workflows<\/h4>/);
   assert.match(modeSection, /id="businessType"/);
@@ -163,6 +164,7 @@ test('business type controls have their own settings accordion outside Business 
   assert.doesNotMatch(modeSection, /id="(?:serviceMode|waterRefillingMode)"/);
   assert.match(modeSection, /Retail needs products and stock—not ingredients/);
   assert.match(modeSection, /specialized fuel-pump, tank, milk-batch, and cold-chain workflows are not included/);
+  assert.match(detailsSection, /class="btn business-mode-save" type="button" onclick="saveSettings\(\)">Save Settings<\/button>/);
   assert.match(modeSection, /class="btn business-mode-save" type="button" onclick="saveSettings\(\)">Save Business Type &amp; Workflows<\/button>/);
   assert.ok(modeSection.indexOf('id="businessModuleOptions"') < modeSection.indexOf('Save Business Type &amp; Workflows'));
   assert.ok(modeSection.indexOf('Refilling businesses can use general sales') < modeSection.indexOf('Save Business Type &amp; Workflows'));
@@ -170,8 +172,16 @@ test('business type controls have their own settings accordion outside Business 
   const app = fs.readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   assert.match(app, /recipeBuilder\.hidden = !hasBusinessModule\('restaurant'\)/);
   assert.match(app, /dispensingTypeRow\.style\.display = isRefillingStation \? '' : 'none'/);
-  assert.match(app, /settingsContent\.style\.maxHeight = `\$\{settingsContent\.scrollHeight\}px`/);
+  const accordionStart = app.indexOf('function setupSettingsAccordion()');
+  const accordionEnd = app.indexOf('// ===== Inventory Management (Settings Tab) =====', accordionStart);
+  const accordionSetup = app.slice(accordionStart, accordionEnd);
+  const paddingAssignment = accordionSetup.indexOf('content.style.padding = "20px"');
+  const heightMeasurement = accordionSetup.indexOf('content.style.maxHeight = content.scrollHeight + "px"');
+  assert.ok(accordionStart >= 0 && accordionEnd > accordionStart);
+  assert.ok(paddingAssignment >= 0 && heightMeasurement > paddingAssignment);
 
   const css = fs.readFileSync(new URL('../style.css', import.meta.url), 'utf8');
-  assert.match(css, /#businessModeSettings \.business-mode-save\s*\{[^}]*position:\s*sticky/s);
+  assert.match(css, /#restaurantDetailsSettings \.business-details-fields\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fit/s);
+  assert.match(css, /#restaurantDetailsSettings \.business-details-fields input,\s*#restaurantDetailsSettings \.business-details-fields select\s*\{[^}]*flex:\s*0 0 30px;[^}]*height:\s*30px;[^}]*min-height:\s*30px;[^}]*padding:\s*2px 8px;/s);
+  assert.match(css, /\.business-mode-save\s*\{[^}]*position:\s*sticky/s);
 });

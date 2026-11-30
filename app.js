@@ -19467,8 +19467,8 @@ function setupSettingsAccordion() {
 
         // Calculate available height for scrolling
         // Special handling for management sections to take up full height
-        content.style.maxHeight = content.scrollHeight + "px";
         content.style.padding = "20px";
+        content.style.maxHeight = content.scrollHeight + "px";
       }
     });
   });
