@@ -1,4 +1,4 @@
-const CACHE_NAME = 'yoshop-v125';
+const CACHE_NAME = 'yoshop-v137';
 const isGitHubPreview = self.location.hostname.endsWith('.github.dev');
 
 const APP_SHELL_URLS = [
@@ -23,9 +23,9 @@ const APP_SHELL_URLS = [
   '/assetlinks.json',
 
   '/style.css',
-  '/style.css?v=20261109-offline-fullscreen-v1',
+  '/style.css?v=20261130-settings-save-workflow-v4',
   '/app.js',
-  '/app.js?v=20261109-admin-offline-v1',
+  '/app.js?v=20261130-settings-save-workflow-v4',
   '/kiosk.css?v=20261109-service-ticket-v3',
   '/service-ticket-page.css?v=20261109-service-ticket-layout-v5',
   '/kiosk.js?v=20261109-service-ticket-v4',

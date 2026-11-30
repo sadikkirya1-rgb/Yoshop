@@ -796,6 +796,7 @@ const sharedRecordLocks = new Map();
 const SHARED_RECORD_LOCK_TTL_MS = 60000;
 let actionPermissionObserver = null;
 let rolePermissionCacheKey = null;
+const actionPermissionDisplayStyles = new WeakMap();
 
 function getCurrentLockingStaffId() {
   return currentLoggedInStaffName || currentUser?.displayName || currentUser?.email || 'system';
@@ -3262,7 +3263,7 @@ function renderBusinessProfileSettings(configuration = settings) {
   }
   const settingsContent = typeSelect.closest('.settings-content');
   if (settingsContent?.classList.contains('active')) {
-    settingsContent.style.maxHeight = `${settingsContent.scrollHeight}px`;
+    setSettingsContentMaxHeight(settingsContent);
   }
 }
 
@@ -15847,6 +15848,446 @@ async function saveSettings() {
   updateCurrencyDisplay();
 }
 
+const settingsSaveFormState = {
+  businessDetails: { baseline: null, saving: false, status: null },
+  businessType: { baseline: null, saving: false, status: null }
+};
+let settingsSaveFormsInitialized = false;
+const settingsSaveControlDisabledState = new WeakMap();
+
+function getSettingsFormSnapshot(section) {
+  if (section === 'businessDetails') {
+    const fieldIds = [
+      'companyName',
+      'companyAddress',
+      'companyContact',
+      'customerEmailSender',
+      'currency',
+      'defaultMarkup',
+      'taxRate',
+      'invoiceDateFormat',
+      'loyaltyEarnPointsPerCurrency',
+      'loyaltyPointsPerCurrency',
+      'loyaltySilverSpendThreshold',
+      'loyaltyGoldSpendThreshold',
+      'promoMessage'
+    ];
+    const fields = Object.fromEntries(fieldIds.map(id => [
+      id,
+      document.getElementById(id)?.value ?? ''
+    ]));
+    const logoInput = document.getElementById('companyLogo');
+    const logoFile = logoInput?.files?.[0];
+    const logo = window.companyLogoCleared
+      ? 'cleared'
+      : window.pendingLogoBase64
+        ? `pending:${window.pendingLogoBase64.length}`
+        : logoFile
+          ? `file:${logoFile.name}:${logoFile.size}:${logoFile.lastModified}`
+          : 'unchanged';
+
+    return JSON.stringify({
+      fields,
+      loyaltyEnabled: document.getElementById('loyaltyEnabled')?.checked === true,
+      dashboardCardVisibility: readDashboardCardVisibilitySettings(),
+      logo
+    });
+  }
+
+  return JSON.stringify(readBusinessProfileSettings());
+}
+
+function renderSettingsSaveForm(section) {
+  const state = settingsSaveFormState[section];
+  const root = document.getElementById(section === 'businessDetails'
+    ? 'restaurantDetailsSettings'
+    : 'businessModeSettings');
+  if (!state || !root) return false;
+
+  const dirty = state.baseline !== null && getSettingsFormSnapshot(section) !== state.baseline;
+  const saveButton = root.querySelector(`[data-settings-save="${section}"]`);
+  const discardButton = root.querySelector(`[data-settings-discard="${section}"]`);
+  if (saveButton) saveButton.disabled = state.saving;
+  if (discardButton) discardButton.disabled = state.saving || !dirty;
+
+  const status = root.querySelector('.settings-save-status');
+  if (status) {
+    const statusValue = state.status || {
+      message: dirty ? 'Unsaved changes' : 'All changes saved',
+      kind: dirty ? 'dirty' : 'saved'
+    };
+    status.textContent = statusValue.message;
+    status.dataset.state = statusValue.kind;
+  }
+  return dirty;
+}
+
+function setSettingsSaveFormStatus(section, message, kind) {
+  const state = settingsSaveFormState[section];
+  if (!state) return;
+  state.status = { message, kind };
+  renderSettingsSaveForm(section);
+}
+
+function captureSettingsSaveFormSnapshots() {
+  Object.keys(settingsSaveFormState).forEach(section => {
+    const state = settingsSaveFormState[section];
+    state.baseline = getSettingsFormSnapshot(section);
+    state.saving = false;
+    state.status = null;
+    renderSettingsSaveForm(section);
+  });
+}
+
+function setupSettingsSaveForms() {
+  if (settingsSaveFormsInitialized) return;
+
+  const formSections = [
+    ['businessDetails', 'restaurantDetailsSettings'],
+    ['businessType', 'businessModeSettings']
+  ];
+  formSections.forEach(([section, id]) => {
+    const root = document.getElementById(id);
+    if (!root) return;
+    ['input', 'change'].forEach(eventName => {
+      root.addEventListener(eventName, () => {
+        settingsSaveFormState[section].status = null;
+        renderSettingsSaveForm(section);
+      });
+    });
+  });
+  settingsSaveFormsInitialized = true;
+  captureSettingsSaveFormSnapshots();
+}
+
+function setSettingsSaveControlsDisabled(section, disabled) {
+  const root = document.getElementById(section === 'businessDetails'
+    ? 'restaurantDetailsSettings'
+    : 'businessModeSettings');
+  if (!root) return;
+
+  const selector = section === 'businessDetails'
+    ? '#companyName, #companyAddress, #companyContact, #customerEmailSender, #currency, #defaultMarkup, #taxRate, #invoiceDateFormat, #loyaltyEnabled, #loyaltyEarnPointsPerCurrency, #loyaltyPointsPerCurrency, #loyaltySilverSpendThreshold, #loyaltyGoldSpendThreshold, #dashboardCardsShowAll, [data-dashboard-card-setting], #promoMessage, #companyLogo, #clearLogoBtn'
+    : '#businessType, #dispensingType, [data-business-module]';
+  root.querySelectorAll(selector).forEach(control => {
+    if (disabled) {
+      if (!settingsSaveControlDisabledState.has(control)) {
+        settingsSaveControlDisabledState.set(control, control.disabled);
+      }
+      control.disabled = true;
+    } else if (settingsSaveControlDisabledState.has(control)) {
+      control.disabled = settingsSaveControlDisabledState.get(control);
+      settingsSaveControlDisabledState.delete(control);
+    }
+  });
+}
+
+async function persistSettingsRecord(nextSettings, { logoUploadData = null, previousLogo = null, clearLogo = false } = {}) {
+  const updatedSettings = touchSettingsRecord(nextSettings, 'settings');
+  await saveState('settings', updatedSettings, { enqueueSync: false });
+  settings = updatedSettings;
+
+  const warnings = [];
+  if (logoUploadData || clearLogo) {
+    try {
+      if (clearLogo && previousLogo) await clearImageFromCache(previousLogo);
+      await persistImageCache();
+    } catch (error) {
+      console.error('[SETTINGS] Could not update the local logo cache:', error);
+      warnings.push('The local logo cache could not be updated.');
+    }
+  }
+
+  const settingsForCloud = { ...updatedSettings };
+  if (logoUploadData) settingsForCloud.logo = previousLogo;
+  if (String(settingsForCloud.logo || '').startsWith('data:image/')) {
+    delete settingsForCloud.logo;
+  }
+
+  const hasCloudAccount = Boolean(getEffectiveUid() && dbFirestore);
+  let settingsSyncQueued = false;
+  try {
+    settingsSyncQueued = Boolean(await enqueueSettingsSync(settingsForCloud));
+    if (hasCloudAccount && !settingsSyncQueued) {
+      warnings.push('Settings could not be added to the cloud sync queue.');
+    }
+  } catch (error) {
+    console.error('[SYNC] Could not queue settings for cloud sync:', error);
+    warnings.push('Settings could not be added to the cloud sync queue.');
+  }
+
+  let logoSyncQueued = false;
+  if (logoUploadData) {
+    try {
+      logoSyncQueued = Boolean(await enqueueLocalSyncAction({
+        entityType: 'businessLogo',
+        payload: { id: 'business-logo', dataUrl: logoUploadData }
+      }));
+      if (hasCloudAccount && !logoSyncQueued) {
+        warnings.push('The logo could not be added to the cloud sync queue.');
+      }
+    } catch (error) {
+      console.error('[SYNC] Could not queue business logo upload:', error);
+      logoSyncQueued = false;
+      warnings.push('The logo could not be added to the cloud sync queue.');
+    }
+  }
+
+  return { settingsSyncQueued, logoSyncQueued, warnings };
+}
+
+function settingsSaveResultMessage(result) {
+  if (result.warnings.length) {
+    return `Saved on this device. ${result.warnings.join(' ')}`;
+  }
+  if (result.settingsSyncQueued || result.logoSyncQueued) {
+    return 'Saved on this device. Cloud sync is queued.';
+  }
+  return 'Saved on this device.';
+}
+
+function validateSettingsForm(root, section) {
+  const invalidInput = Array.from(root.querySelectorAll('input, select, textarea'))
+    .find(input => typeof input.checkValidity === 'function' && !input.checkValidity());
+  if (invalidInput) {
+    invalidInput.reportValidity();
+    setSettingsSaveFormStatus(section, 'Please correct the highlighted fields.', 'error');
+    return false;
+  }
+  return true;
+}
+
+function restoreBusinessDetailsLogoPreview() {
+  const logoInput = document.getElementById('companyLogo');
+  const logoPreview = document.getElementById('logoPreview');
+  const clearLogoBtn = document.getElementById('clearLogoBtn');
+  const logoUrl = sanitizeLogoUrl(settings.logo);
+
+  window.pendingLogoBase64 = null;
+  window.companyLogoCleared = false;
+  if (logoInput) logoInput.value = '';
+  if (logoPreview) {
+    logoPreview.src = logoUrl || '';
+    logoPreview.style.display = logoUrl ? 'inline-block' : 'none';
+  }
+  if (clearLogoBtn) clearLogoBtn.style.display = logoUrl ? 'block' : 'none';
+  updateLogoSizeReadout(null);
+  updateLogoValidation(logoUrl ? 'Saved logo' : 'No logo selected', 'info');
+}
+
+function discardBusinessDetailsChanges() {
+  const values = {
+    companyName: settings.name || '',
+    companyAddress: settings.address || '',
+    companyContact: settings.contact || '',
+    customerEmailSender: settings.customerEmailSender || '',
+    currency: settings.currency || '$',
+    defaultMarkup: settings.defaultMarkup ?? 200,
+    taxRate: settings.taxRate ?? 0,
+    invoiceDateFormat: settings.invoiceDateFormat || 'locale',
+    loyaltyEarnPointsPerCurrency: settings.loyaltyEarnPointsPerCurrency ?? DEFAULT_LOYALTY_SETTINGS.loyaltyEarnPointsPerCurrency,
+    loyaltyPointsPerCurrency: settings.loyaltyPointsPerCurrency ?? DEFAULT_LOYALTY_SETTINGS.loyaltyPointsPerCurrency,
+    loyaltySilverSpendThreshold: settings.loyaltySilverSpendThreshold ?? DEFAULT_LOYALTY_SETTINGS.loyaltySilverSpendThreshold,
+    loyaltyGoldSpendThreshold: settings.loyaltyGoldSpendThreshold ?? DEFAULT_LOYALTY_SETTINGS.loyaltyGoldSpendThreshold,
+    promoMessage: settings.promoMessage || ''
+  };
+  Object.entries(values).forEach(([id, value]) => {
+    const input = document.getElementById(id);
+    if (input) input.value = value;
+  });
+  const loyaltyEnabled = document.getElementById('loyaltyEnabled');
+  if (loyaltyEnabled) loyaltyEnabled.checked = settings.loyaltyEnabled === true;
+  renderDashboardCardSettings();
+  restoreBusinessDetailsLogoPreview();
+  settingsSaveFormState.businessDetails.status = null;
+  renderSettingsSaveForm('businessDetails');
+}
+
+function discardBusinessTypeChanges() {
+  renderBusinessProfileSettings(settings);
+  settingsSaveFormState.businessType.status = null;
+  renderSettingsSaveForm('businessType');
+}
+
+function refreshDashboardCardSettingsForBusinessTypeSave() {
+  const detailsState = settingsSaveFormState.businessDetails;
+  const previousBaseline = detailsState.baseline ? JSON.parse(detailsState.baseline) : null;
+  const draftVisibility = readDashboardCardVisibilitySettings();
+
+  renderDashboardCardSettings();
+  document.querySelectorAll('[data-dashboard-card-setting]').forEach(input => {
+    const key = input.dataset.dashboardCardSetting;
+    if (Object.prototype.hasOwnProperty.call(draftVisibility, key)) {
+      input.checked = draftVisibility[key] !== false;
+    }
+  });
+  updateDashboardCardSettingsMaster();
+
+  if (previousBaseline) {
+    const current = JSON.parse(getSettingsFormSnapshot('businessDetails'));
+    const baselineVisibility = {};
+    Object.entries(current.dashboardCardVisibility).forEach(([key, value]) => {
+      baselineVisibility[key] = Object.prototype.hasOwnProperty.call(previousBaseline.dashboardCardVisibility, key)
+        ? previousBaseline.dashboardCardVisibility[key]
+        : value;
+    });
+    detailsState.baseline = JSON.stringify({
+      ...previousBaseline,
+      dashboardCardVisibility: baselineVisibility
+    });
+  }
+  detailsState.status = null;
+  renderSettingsSaveForm('businessDetails');
+  applyDashboardCardVisibility(readDashboardCardVisibilitySettings());
+}
+
+async function saveBusinessDetailsSettings() {
+  const section = 'businessDetails';
+  const root = document.getElementById('restaurantDetailsSettings');
+  if (!root || settingsSaveFormState[section].saving || !renderSettingsSaveForm(section)) return;
+  if (!validateSettingsForm(root, section)) return;
+
+  const loyaltyEarnPointsPerCurrency = Number(document.getElementById('loyaltyEarnPointsPerCurrency')?.value);
+  const loyaltyPointsPerCurrency = Number(document.getElementById('loyaltyPointsPerCurrency')?.value);
+  const loyaltySilverSpendThreshold = Number(document.getElementById('loyaltySilverSpendThreshold')?.value);
+  const loyaltyGoldSpendThreshold = Number(document.getElementById('loyaltyGoldSpendThreshold')?.value);
+  if (
+    !Number.isFinite(loyaltyEarnPointsPerCurrency) || loyaltyEarnPointsPerCurrency < 0 ||
+    !Number.isFinite(loyaltyPointsPerCurrency) || loyaltyPointsPerCurrency < 1 ||
+    !Number.isFinite(loyaltySilverSpendThreshold) || loyaltySilverSpendThreshold < 0 ||
+    !Number.isFinite(loyaltyGoldSpendThreshold) || loyaltyGoldSpendThreshold < loyaltySilverSpendThreshold
+  ) {
+    setSettingsSaveFormStatus(section, 'Enter valid loyalty rates and ensure Gold spend is at least Silver spend.', 'error');
+    return;
+  }
+
+  settingsSaveFormState[section].saving = true;
+  settingsSaveFormState[section].status = { message: 'Saving...', kind: 'saving' };
+  setSettingsSaveControlsDisabled(section, true);
+  renderSettingsSaveForm(section);
+
+  const logoInput = document.getElementById('companyLogo');
+  const logoFile = logoInput?.files?.[0];
+  let logoUploadData = window.pendingLogoBase64 || null;
+  if (logoFile && !logoUploadData) {
+    if (logoFile.size > MAX_IMAGE_UPLOAD_BYTES) {
+      settingsSaveFormState[section].saving = false;
+      setSettingsSaveControlsDisabled(section, false);
+      setSettingsSaveFormStatus(section, 'Finish compressing the selected logo before saving.', 'error');
+      return;
+    }
+    try {
+      logoUploadData = await toBase64(logoFile);
+    } catch (error) {
+      console.error('[SETTINGS] Could not read selected logo:', error);
+      settingsSaveFormState[section].saving = false;
+      setSettingsSaveControlsDisabled(section, false);
+      setSettingsSaveFormStatus(section, 'Could not read the selected logo. Choose it again and retry.', 'error');
+      return;
+    }
+  }
+  if (logoUploadData && getDataUrlByteSize(logoUploadData) > MAX_IMAGE_UPLOAD_BYTES) {
+    settingsSaveFormState[section].saving = false;
+    setSettingsSaveControlsDisabled(section, false);
+    setSettingsSaveFormStatus(section, 'The logo must be compressed to 1 MB or less before saving.', 'error');
+    return;
+  }
+
+  const previousLogo = settings.logo || '';
+  const clearLogo = window.companyLogoCleared === true;
+  const markupValue = document.getElementById('defaultMarkup')?.value.trim() || '';
+  const taxRateValue = document.getElementById('taxRate')?.value.trim() || '';
+  const nextSettings = {
+    ...settings,
+    name: document.getElementById('companyName')?.value || '',
+    address: document.getElementById('companyAddress')?.value || '',
+    contact: document.getElementById('companyContact')?.value || '',
+    customerEmailSender: document.getElementById('customerEmailSender')?.value.trim() || '',
+    currency: document.getElementById('currency')?.value || settings.currency || '$',
+    defaultMarkup: markupValue === '' ? 200 : Number(markupValue),
+    taxRate: taxRateValue === '' ? 0 : Number(taxRateValue),
+    invoiceDateFormat: document.getElementById('invoiceDateFormat')?.value || 'locale',
+    loyaltyEnabled: document.getElementById('loyaltyEnabled')?.checked === true,
+    loyaltyEarnPointsPerCurrency,
+    loyaltyPointsPerCurrency,
+    loyaltySilverSpendThreshold,
+    loyaltyGoldSpendThreshold,
+    dashboardCardVisibility: readDashboardCardVisibilitySettings(),
+    promoMessage: document.getElementById('promoMessage')?.value.trim() || ''
+  };
+  if (logoUploadData) nextSettings.logo = logoUploadData;
+  else if (clearLogo) nextSettings.logo = '';
+
+  try {
+    const result = await persistSettingsRecord(nextSettings, { logoUploadData, previousLogo, clearLogo });
+    window.pendingLogoBase64 = null;
+    window.companyLogoCleared = false;
+    if (logoInput) logoInput.value = '';
+    if (logoUploadData || clearLogo) restoreBusinessDetailsLogoPreview();
+    applyDashboardCardVisibility(settings.dashboardCardVisibility);
+    applyRolePermissions();
+    updateCurrencyDisplay();
+    setSettingsSaveControlsDisabled(section, false);
+    const state = settingsSaveFormState[section];
+    state.baseline = getSettingsFormSnapshot(section);
+    state.saving = false;
+    state.status = {
+      message: settingsSaveResultMessage(result),
+      kind: result.warnings.length ? 'warning' : 'saved'
+    };
+    renderSettingsSaveForm(section);
+  } catch (error) {
+    console.error('[SETTINGS] Could not save business details:', error);
+    settingsSaveFormState[section].saving = false;
+    setSettingsSaveControlsDisabled(section, false);
+    setSettingsSaveFormStatus(section, 'Could not save Business Details. Your changes are still available; retry.', 'error');
+  }
+}
+
+async function saveBusinessTypeSettings() {
+  const section = 'businessType';
+  const root = document.getElementById('businessModeSettings');
+  if (!root || settingsSaveFormState[section].saving || !renderSettingsSaveForm(section)) return;
+  if (!validateSettingsForm(root, section)) return;
+
+  const businessConfiguration = readBusinessProfileSettings();
+  const conflict = getBusinessConfigurationConflict(businessConfiguration);
+  if (conflict) {
+    setSettingsSaveFormStatus(section, conflict, 'error');
+    return;
+  }
+
+  settingsSaveFormState[section].saving = true;
+  settingsSaveFormState[section].status = { message: 'Saving...', kind: 'saving' };
+  setSettingsSaveControlsDisabled(section, true);
+  renderSettingsSaveForm(section);
+  try {
+    const nextSettings = normalizeBusinessModeSettings({ ...settings, ...businessConfiguration });
+    const result = await persistSettingsRecord(nextSettings);
+    applyServiceModeUI(settings.serviceMode === true);
+    applyPharmacyModeUI(settings.pharmacyMode === true);
+    applyClinicModeUI(settings.clinicMode === true);
+    applyWaterRefillingModeUI(settings.waterRefillingMode === true);
+    applyBusinessCapabilityUI();
+    refreshDashboardCardSettingsForBusinessTypeSave();
+    applyRolePermissions();
+    setSettingsSaveControlsDisabled(section, false);
+    const state = settingsSaveFormState[section];
+    state.baseline = getSettingsFormSnapshot(section);
+    state.saving = false;
+    state.status = {
+      message: settingsSaveResultMessage(result),
+      kind: result.warnings.length ? 'warning' : 'saved'
+    };
+    renderSettingsSaveForm(section);
+  } catch (error) {
+    console.error('[SETTINGS] Could not save Business Type & Workflows:', error);
+    settingsSaveFormState[section].saving = false;
+    setSettingsSaveControlsDisabled(section, false);
+    setSettingsSaveFormStatus(section, 'Could not save Business Type & Workflows. Your changes are still available; retry.', 'error');
+  }
+}
+
 function loadSettings() {
   if (currentUser) {
     const emailEl = document.getElementById('display-user-email');
@@ -16037,6 +16478,7 @@ function showAdminNoticesOverlay(notices = []) {
   setVal('companyContact', settings.contact || '');
   setVal('customerEmailSender', settings.customerEmailSender || '');
   setVal('currency', settings.currency || '$');
+  setVal('defaultMarkup', settings.defaultMarkup ?? 200);
   setVal('lowStockThreshold', (settings.lowStockThreshold !== undefined && settings.lowStockThreshold !== null) ? settings.lowStockThreshold : 10);
   setVal('expiryWarningDays', settings.expiryWarningDays ?? 5);
   setVal('taxRate', settings.taxRate || 0);
@@ -16054,6 +16496,8 @@ function showAdminNoticesOverlay(notices = []) {
   renderBusinessProfileSettings(settings);
   renderDashboardCardSettings();
 
+  window.pendingLogoBase64 = null;
+  window.companyLogoCleared = false;
   const logoPreview = document.getElementById('logoPreview');
   const clearLogoBtn = document.getElementById('clearLogoBtn');
   const logoUrl = sanitizeLogoUrl(settings.logo);
@@ -16077,6 +16521,7 @@ function showAdminNoticesOverlay(notices = []) {
   renderCustomerQuickMessageManager();
   checkNotificationStatus();
   applyRolePermissions();
+  captureSettingsSaveFormSnapshots();
 }
 
 function getDashboardCards() {
@@ -16316,7 +16761,8 @@ function clearLogoPreview() {
       updateLogoValidation('No logo selected', 'info');
       window.companyLogoCleared = true;
       window.pendingLogoBase64 = null;
-      settings.logo = '';
+      settingsSaveFormState.businessDetails.status = null;
+      renderSettingsSaveForm('businessDetails');
     });
     return;
   }
@@ -16337,7 +16783,8 @@ function clearLogoPreview() {
   updateLogoValidation('No logo selected', 'info');
   window.companyLogoCleared = true;
   window.pendingLogoBase64 = null;
-  settings.logo = '';
+  settingsSaveFormState.businessDetails.status = null;
+  renderSettingsSaveForm('businessDetails');
 }
 
 window.clearLogoPreview = clearLogoPreview;
@@ -16345,6 +16792,8 @@ window.clearLogoPreview = clearLogoPreview;
 function previewLogo(input) {
   if (input.files && input.files[0]) {
     const file = input.files[0];
+    window.pendingLogoBase64 = null;
+    window.companyLogoCleared = false;
     const sizeInBytes = file.size || 0;
     updateLogoSizeReadout(file);
 
@@ -16362,17 +16811,9 @@ function previewLogo(input) {
         danger: false
       }).then(async (result) => {
         if (!result || !result.confirmed) {
-          input.value = '';
-          updateLogoSizeReadout(null);
-          updateLogoValidation('No logo selected', 'info');
-          const logoPreview = document.getElementById('logoPreview');
-          const clearLogoBtn = document.getElementById('clearLogoBtn');
-          if (logoPreview) {
-            logoPreview.src = '';
-            logoPreview.style.display = 'none';
-          }
-          if (clearLogoBtn) clearLogoBtn.style.display = 'none';
-          window.pendingLogoBase64 = null;
+          restoreBusinessDetailsLogoPreview();
+          settingsSaveFormState.businessDetails.status = null;
+          renderSettingsSaveForm('businessDetails');
           return;
         }
 
@@ -16390,19 +16831,14 @@ function previewLogo(input) {
           updateLogoValidation(`Logo ready: ${formatImageSizeLabel(getDataUrlByteSize(compressed))}`, 'success');
           window.companyLogoCleared = false;
           if (input) input.value = '';
+          settingsSaveFormState.businessDetails.status = null;
+          renderSettingsSaveForm('businessDetails');
         } catch (error) {
           console.error('Could not compress oversized logo:', error);
-          input.value = '';
-          window.pendingLogoBase64 = null;
-          updateLogoSizeReadout(null);
+          restoreBusinessDetailsLogoPreview();
           updateLogoValidation('Could not compress logo. Please upload an image under 1 MB.', 'error');
-          const logoPreview = document.getElementById('logoPreview');
-          const clearLogoBtn = document.getElementById('clearLogoBtn');
-          if (logoPreview) {
-            logoPreview.src = '';
-            logoPreview.style.display = 'none';
-          }
-          if (clearLogoBtn) clearLogoBtn.style.display = 'none';
+          settingsSaveFormState.businessDetails.status = null;
+          renderSettingsSaveForm('businessDetails');
         }
       });
       return;
@@ -16420,6 +16856,8 @@ function previewLogo(input) {
       window.pendingLogoBase64 = e.target.result;
       updateLogoValidation(`Logo ready: ${formatImageSizeLabel(sizeInBytes)}`, 'success');
       window.companyLogoCleared = false;
+      settingsSaveFormState.businessDetails.status = null;
+      renderSettingsSaveForm('businessDetails');
     };
     reader.readAsDataURL(file);
   } else {
@@ -19428,15 +19866,23 @@ function handleSplashScreen() {
 }
 
 // ===== Settings Accordion =====
+function setSettingsContentMaxHeight(content) {
+  const viewportHeight = window.visualViewport?.height || window.innerHeight;
+  const maxHeight = Math.max(180, Math.floor(viewportHeight * 0.72));
+  content.style.maxHeight = `${maxHeight}px`;
+  if (content.classList.contains('settings-save-panel')) {
+    content.style.height = `${maxHeight}px`;
+  }
+}
+
 function setupSettingsAccordion() {
   const headers = document.querySelectorAll('#settingsTab .settings-header');
-  const settingsTab = document.getElementById('settingsTab');
   const allGroups = document.querySelectorAll('#settingsTab .settings-group');
 
   headers.forEach(header => {
     header.addEventListener('click', () => {
-      const content = header.nextElementSibling;
       const parentGroup = header.closest('.settings-group');
+      const content = parentGroup.querySelector(':scope > .settings-content');
       const wasActive = header.classList.contains('active');
       const contentClass = header.dataset.contentClass;
 
@@ -19444,6 +19890,7 @@ function setupSettingsAccordion() {
         // It was active, so close it and show all other groups
         header.classList.remove('active');
         content.style.maxHeight = null;
+        content.style.height = null;
         content.style.padding = "0 20px";
         content.classList.remove('active');
         if (contentClass) {
@@ -19456,8 +19903,10 @@ function setupSettingsAccordion() {
         headers.forEach(h => {
           h.classList.remove('active');
 
-          const c = h.nextElementSibling;
+          const otherGroup = h.closest('.settings-group');
+          const c = otherGroup.querySelector(':scope > .settings-content');
           c.style.maxHeight = null;
+          c.style.height = null;
           c.style.padding = "0 20px";
           c.classList.remove('active');
           const otherContentClass = h.dataset.contentClass;
@@ -19473,13 +19922,16 @@ function setupSettingsAccordion() {
           content.classList.add(contentClass);
         }
 
-        // Calculate available height for scrolling
-        // Special handling for management sections to take up full height
         content.style.padding = "20px";
-        content.style.maxHeight = content.scrollHeight + "px";
+        setSettingsContentMaxHeight(content);
       }
     });
   });
+
+  window.addEventListener('resize', () => {
+    const activeContent = document.querySelector('#settingsTab .settings-content.active');
+    if (activeContent) setSettingsContentMaxHeight(activeContent);
+  }, {passive: true});
 }
 
 // ===== Inventory Management (Settings Tab) =====
@@ -22300,11 +22752,11 @@ async function updateVersionDisplay() {
       const match = text.match(/CACHE_NAME\s*=\s*['"]yoshop-(v\d+)['"]/);
       if (match) displayEl.textContent = match[1].toUpperCase();
     } else {
-      displayEl.textContent = '1.0.6'; // Fallback on non-200 response
+      displayEl.textContent = '1.0.7'; // Fallback on non-200 response
     }
   } catch (e) {
     console.warn('[Version] Failed to fetch service worker version:', e.message);
-    displayEl.textContent = '1.0.6'; // Fallback
+    displayEl.textContent = '1.0.7'; // Fallback
   }
 
   renderSubscriptionFooterInfo();
@@ -22820,6 +23272,7 @@ async function mainInit() {
     populateCategoryFilter();
     setupSettingsAccordion();
     setupBusinessProfileSettings();
+    setupSettingsSaveForms();
     updatePrinterStatus(false);
 
     // Wire up Product Form Automation (Price auto-fill and Barcode generation)
@@ -23192,7 +23645,6 @@ function closeLoginOverlay() {
 }
 
 function applyActionPermissionVisibility(roots, normalizedPermissions, hasFullAccess) {
-  if (hasFullAccess) return;
   const actionControls = new Set();
   const selector = 'button, input[type="button"], input[type="submit"]';
   roots.forEach(root => {
@@ -23203,10 +23655,13 @@ function applyActionPermissionVisibility(roots, normalizedPermissions, hasFullAc
   actionControls.forEach(button => {
     const permission = getButtonActionPermission(button);
     if (!permission) return;
-    const allowed = permission === 'deleteTab'
+    if (!actionPermissionDisplayStyles.has(button)) {
+      actionPermissionDisplayStyles.set(button, button.style.display);
+    }
+    const allowed = hasFullAccess || (permission === 'deleteTab'
       ? normalizedPermissions.includes('deleteTab')
-      : canPerformAction(permission);
-    button.style.display = allowed ? '' : 'none';
+      : canPerformAction(permission));
+    button.style.display = allowed ? actionPermissionDisplayStyles.get(button) : 'none';
   });
 }
 
@@ -26534,6 +26989,7 @@ Object.assign(window, {
   connectUSBPrinter, connectBluetoothPrinter, disconnectPrinter, testPrint,
   directPrint, renderTransactions, downloadBillAsPDF, deleteTransaction, handleChangePassword,
   reopenTransaction, downloadReportPDF, renderReport, populateReportFilters, saveSettings, addStaff, deleteStaff, editStaff, toggleStaffStatus,
+  saveBusinessDetailsSettings, discardBusinessDetailsChanges, saveBusinessTypeSettings, discardBusinessTypeChanges,
   openStaffPermissionsModal, saveStaffPermissions,
   resetApp, addCategory, editCategory, deleteCategory, addUnit, deleteUnit,
   toggleAddCustomerForm, addCustomer, editCustomer, deleteCustomer, toggleTheme, exportReportToCSV,

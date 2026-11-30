@@ -3602,6 +3602,57 @@ body.dark-mode tr.u-cursor-pointer:hover {
 
 .settings-content.active {
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.settings-content.settings-save-panel.active {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.settings-action-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  margin-bottom: 12px;
+  background: var(--card);
+}
+
+.settings-action-bar button:disabled {
+  cursor: not-allowed;
+  opacity: 0.72;
+}
+
+.settings-save-status {
+  margin-left: auto;
+  color: var(--text-muted, #6b7280);
+  font-size: 0.82rem;
+}
+
+.settings-save-status[data-state="dirty"],
+.settings-save-status[data-state="saving"] {
+  color: var(--warning, #9a6700);
+}
+
+.settings-save-status[data-state="error"],
+.settings-save-status[data-state="warning"] {
+  color: var(--danger, #b42318);
+}
+
+.settings-save-status[data-state="saved"] {
+  color: var(--success, #15803d);
+}
+
+.settings-save-panel-body {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 .settings-group.full-height-view {
@@ -3651,12 +3702,54 @@ body.dark-mode tr.u-cursor-pointer:hover {
 }
 
 #settingsTab .business-mode-save {
-  position: sticky;
-  bottom: 0;
-  z-index: 2;
   display: block;
+  flex: 0 0 auto;
   margin: 16px 0 0 auto;
   white-space: nowrap;
+}
+
+#restaurantDetailsSettings .business-details-logo-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+  margin-bottom: 8px;
+}
+
+#restaurantDetailsSettings .business-details-logo-controls input[type="file"] {
+  flex: 1 1 100px;
+  min-width: 0;
+}
+
+#restaurantDetailsSettings .settings-action-bar .business-mode-save {
+  margin: 0;
+}
+
+#restaurantDetailsSettings .business-details-logo-preview {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+#businessModeSettings .settings-action-bar .business-mode-save {
+  margin: 0;
+}
+
+#businessModeSettings .settings-action-bar .settings-save-status {
+  margin-left: auto;
+}
+
+#settingsTab .settings-action-bar [data-settings-save] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  visibility: visible;
+  min-height: 34px;
+  margin: 0;
+  flex: 0 0 auto;
 }
 
 .business-mode-option {
