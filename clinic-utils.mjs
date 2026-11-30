@@ -24,17 +24,28 @@ export function createClinicAppointment({
   patientId,
   dateTime,
   providerName = '',
+  providerId = '',
+  serviceId = '',
+  serviceName = '',
+  durationMinutes = 30,
   now = new Date().toISOString()
 } = {}) {
   const parsedDateTime = new Date(dateTime);
   if (!id || !patientId) throw new Error('An appointment ID and patient are required.');
   if (!dateTime || Number.isNaN(parsedDateTime.getTime())) throw new Error('Enter a valid appointment date and time.');
+  if (!Number.isInteger(Number(durationMinutes)) || Number(durationMinutes) <= 0) {
+    throw new Error('Appointment duration must be a positive whole number of minutes.');
+  }
 
   return {
     id,
     patientId,
     dateTime: parsedDateTime.toISOString(),
     providerName: String(providerName || '').trim(),
+    providerId: String(providerId || '').trim(),
+    serviceId: String(serviceId || '').trim(),
+    serviceName: String(serviceName || '').trim(),
+    durationMinutes: Number(durationMinutes),
     status: 'scheduled',
     createdAt: now,
     updatedAt: now

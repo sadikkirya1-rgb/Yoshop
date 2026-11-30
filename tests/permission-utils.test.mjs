@@ -39,6 +39,29 @@ test('action permission tokens support section-specific staff actions', () => {
   assert.equal(hasPermission('staff', ['sales.edit'], 'sales.delete'), false);
 });
 
+test('Healthcare and prescription permissions are unique and separately grantable', () => {
+  const healthcarePermissions = [
+    'healthcare.read',
+    'healthcare.write',
+    'healthcare.appointments.write',
+    'healthcare.providers.write',
+    'healthcare.services.write',
+    'healthcare.billing.read',
+    'healthcare.reports.read',
+    'healthcare.audit.read',
+    'pharmacy.prescriptions.read',
+    'pharmacy.prescriptions.write',
+    'pharmacy.prescriptions.review',
+    'pharmacy.prescriptions.dispense'
+  ];
+  assert.equal(new Set(ACTION_PERMISSION_TOKENS).size, ACTION_PERMISSION_TOKENS.length);
+  healthcarePermissions.forEach(permission => {
+    assert.ok(ACTION_PERMISSION_TOKENS.includes(permission));
+    assert.equal(hasPermission('staff', [permission], permission), true);
+  });
+  assert.equal(hasPermission('staff', ['pharmacy.prescriptions.review'], 'pharmacy.prescriptions.dispense'), false);
+});
+
 test('water station permissions expose separately restrictable section actions', () => {
   for (const permission of [
     'waterstation.read',

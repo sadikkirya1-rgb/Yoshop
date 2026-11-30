@@ -37,6 +37,7 @@ import {
   normalizeBusinessModeSettings
 } from './business-mode-utils.mjs';
 import { createClinicAppointment, isValidPatientBirthDate, transitionClinicAppointment } from './clinic-utils.mjs';
+import { createHealthcarePrescription, createHealthcareProvider, createHealthcareService, hasProviderScheduleConflict, recordHealthcarePrescriptionDispense, transitionHealthcarePrescription } from './healthcare-utils.mjs';
 
 // Your web app's Firebase configuration
 // For Firebase JS SDK v7.20.0 and later, measurementId is optional
@@ -3198,6 +3199,8 @@ const defaultSettings = {
   pharmacyMode: false,
   clinicMode: false,
   waterRefillingMode: false,
+  healthcareProviders: [],
+  healthcareServices: [],
   invoiceDateFormat: 'locale',
   invoiceCustomDateFormat: '',
   customerQuickMessages: []
@@ -6763,6 +6766,20 @@ window.printPatientSummary = printPatientSummary;
 window.scheduleClinicAppointment = scheduleClinicAppointment;
 window.updateClinicAppointmentStatus = updateClinicAppointmentStatus;
 window.selectPharmacyPatientRecord = selectPharmacyPatientRecord;
+window.selectPharmacyPrescriptionRecord = selectPharmacyPrescriptionRecord;
+window.toggleHealthcarePatientForm = toggleHealthcarePatientForm;
+window.editHealthcarePatient = editHealthcarePatient;
+window.saveHealthcarePatient = saveHealthcarePatient;
+window.deleteHealthcarePatient = deleteHealthcarePatient;
+window.toggleHealthcareProviderForm = toggleHealthcareProviderForm;
+window.saveHealthcareProvider = saveHealthcareProvider;
+window.deleteHealthcareProvider = deleteHealthcareProvider;
+window.toggleHealthcareServiceForm = toggleHealthcareServiceForm;
+window.saveHealthcareService = saveHealthcareService;
+window.deleteHealthcareService = deleteHealthcareService;
+window.toggleHealthcarePrescriptionForm = toggleHealthcarePrescriptionForm;
+window.saveHealthcarePrescription = saveHealthcarePrescription;
+window.updateHealthcarePrescription = updateHealthcarePrescription;
 window.downloadCurrentReceiptAsPDF = downloadCurrentReceiptAsPDF;
 window.downloadCurrentReceiptAsJPG = downloadCurrentReceiptAsJPG;
 window.shareReceipt = shareReceipt;
@@ -6976,7 +6993,7 @@ function getSectionPermissionKey(tabId = '') {
     dashboardTab: 'dashboard', menuTab: 'sales', kioskMenuTab: 'kioskmenu', addDishTab: 'products', categoryTab: 'categories',
     unitTab: 'units', staffTab: 'staff', customerTab: 'customers', stockTab: 'inventory', purchaseTab: 'purchases',
     supplierTab: 'purchases', wastageLossTab: 'inventory', transactionsTab: 'sales', reportsTab: 'reports',
-    settingsTab: 'settings', invoicesTab: 'invoices', waterStationTab: 'waterstation', healthcareTab: 'customers'
+    settingsTab: 'settings', invoicesTab: 'invoices', waterStationTab: 'waterstation', healthcareTab: 'healthcare'
   }[tabId] || '';
 }
 
@@ -7007,10 +7024,87 @@ function canAccessSectionTab(tabId = '') {
   if (tabId === 'healthcareTab' && !isPatientMode()) return false;
   if (isFullAccessRole()) return true;
   const sectionKey = getSectionPermissionKey(tabId);
-  if (tabId === 'healthcareTab' && currentUserPermissions.includes('customerTab')) return true;
+  if (tabId === 'healthcareTab' && (
+    currentUserPermissions.includes('customerTab')
+    || canPerformAction('customers.read')
+    || canPerformAction('customers.write')
+  )) return true;
   return currentUserPermissions.includes(tabId) || Boolean(sectionKey && (
     canPerformAction(`${sectionKey}.read`) || canPerformAction(`${sectionKey}.write`)
   ));
+}
+
+function canAccessHealthcareView(view = 'overview') {
+  if (!isPatientMode()) return false;
+  if (view === 'appointments' || view === 'providers' || view === 'services') {
+    if (settings?.clinicMode !== true) return false;
+  }
+  if (view === 'prescriptions') {
+    return settings?.pharmacyMode === true && (
+      isFullAccessRole()
+      || canPerformAction('pharmacy.prescriptions.read')
+      || canPerformAction('pharmacy.prescriptions.write')
+      || canPerformAction('pharmacy.prescriptions.review')
+      || canPerformAction('pharmacy.prescriptions.dispense')
+    );
+  }
+  if (isFullAccessRole()) return true;
+  if (view === 'billing') return canPerformAction('healthcare.billing.read') || canPerformAction('healthcare.read');
+  if (view === 'reports') return canPerformAction('healthcare.reports.read') || canPerformAction('healthcare.read');
+  if (view === 'privacy') return canPerformAction('healthcare.audit.read') || canPerformAction('healthcare.read');
+  if (view === 'providers') return canPerformAction('healthcare.providers.write') || canPerformAction('healthcare.read');
+  if (view === 'services') return canPerformAction('healthcare.services.write') || canPerformAction('healthcare.read');
+  if (view === 'appointments') return canPerformAction('healthcare.appointments.write') || canPerformAction('healthcare.read') || canPerformAction('customers.edit');
+  return canPerformAction('healthcare.read')
+    || canPerformAction('healthcare.write')
+    || canPerformAction('customers.read')
+    || canPerformAction('customers.write')
+    || currentUserPermissions.includes('customerTab')
+    || currentUserPermissions.includes('healthcareTab');
+}
+
+function applyHealthcareViewPermissions() {
+  const views = ['overview', 'patients', 'appointments', 'providers', 'services', 'billing', 'prescriptions', 'reports', 'privacy'];
+  views.forEach(view => {
+    const allowed = canAccessHealthcareView(view);
+    const tab = document.querySelector(`#healthcareTab [data-healthcare-view="${view}"]`);
+    const panel = document.getElementById(`healthcareView${view[0].toUpperCase()}${view.slice(1)}`);
+    if (tab) tab.hidden = !allowed;
+    if (panel && !allowed) panel.hidden = true;
+  });
+  document.querySelectorAll('[data-healthcare-clinic-action]').forEach(action => {
+    action.hidden = settings?.clinicMode !== true || !canAccessHealthcareView('appointments');
+  });
+  updatePharmacyHealthcarePrescriptionOptions();
+  const activeTab = document.querySelector('#healthcareTab [role="tab"].active');
+  if (!activeTab || activeTab.hidden) {
+    const nextView = views.find(view => canAccessHealthcareView(view));
+    if (nextView) setHealthcareView(nextView);
+  } else {
+    setHealthcareView(activeTab.dataset.healthcareView, activeTab);
+  }
+}
+
+function canManageHealthcareRecords() {
+  return isFullAccessRole() || canPerformAction('healthcare.write') || canPerformAction('customers.edit');
+}
+
+function isHealthcarePatient(patient) {
+  return Boolean(patient && (
+    patient.isHealthcarePatient === true
+    || (patient.patientProfile && typeof patient.patientProfile === 'object')
+    || (Array.isArray(patient.clinicAppointments) && patient.clinicAppointments.length > 0)
+  ));
+}
+
+function getHealthcarePatients() {
+  return (Array.isArray(customers) ? customers : []).filter(isHealthcarePatient);
+}
+
+function requireHealthcarePermission(permission, legacyPermission, label) {
+  if (canPerformAction(permission) || (legacyPermission && canPerformAction(legacyPermission))) return true;
+  showAppAlert(`You do not have permission to perform ${label}.`, 'Permission Denied');
+  return false;
 }
 
 function getActiveTabStorageKey() {
@@ -7507,6 +7601,35 @@ function preparePharmacySale(items, prescriptionRecord = null) {
   return { states, allocationsByItemIndex };
 }
 
+function validateHealthcarePrescriptionForSale(prescriptionRecord, items, saleCustomerId = '') {
+  const workflowPrescriptionId = prescriptionRecord?.healthcarePrescriptionId;
+  if (!workflowPrescriptionId) return '';
+  if (!canPerformAction('pharmacy.prescriptions.dispense')) {
+    return 'You do not have permission to dispense from a Healthcare prescription.';
+  }
+  const patientId = String(prescriptionRecord.patientId || '');
+  if (!patientId || patientId !== String(saleCustomerId || '')) {
+    return 'Select the patient linked to this prescription as the sale customer.';
+  }
+  const record = getHealthcarePrescriptions().find(({ patient, prescription }) => (
+    String(getEnterpriseRecordId(patient) || '') === patientId
+    && prescription.id === workflowPrescriptionId
+  ));
+  if (!record) return 'The linked Healthcare prescription could not be found.';
+  if (!['verified', 'partially_dispensed'].includes(record.prescription.status)) {
+    return 'Only verified prescriptions can be dispensed.';
+  }
+  const matchingItems = (Array.isArray(items) ? items : []).filter(item => (
+    getPharmacyProductKey(findProductForTransactionItem(item)) === record.prescription.medicineProductId
+  ));
+  const quantity = matchingItems.reduce((total, item) => total + (parseInt(item.qty ?? item.quantity, 10) || 0), 0);
+  if (quantity <= 0) return `Add ${record.prescription.medicineName} to the sale before dispensing this prescription.`;
+  if (quantity > Number(record.prescription.prescribedQuantity) - (Number(record.prescription.dispensedQuantity) || 0)) {
+    return 'The sale quantity exceeds the remaining prescribed quantity.';
+  }
+  return '';
+}
+
 function commitPharmacySale(plan) {
   if (!plan?.states) return;
   plan.states.forEach(({ product, batches }) => {
@@ -7539,6 +7662,9 @@ function readPharmacyPrescriptionForm() {
     patientName,
     ...(linkedPatient && linkedPatient.name === patientName
       ? { patientId: String(getEnterpriseRecordId(linkedPatient)) }
+      : {}),
+    ...(document.getElementById('pharmacyHealthcarePrescription')?.value
+      ? { healthcarePrescriptionId: document.getElementById('pharmacyHealthcarePrescription').value }
       : {}),
     prescriberName: document.getElementById('pharmacyPrescriberName')?.value.trim() || '',
     date: document.getElementById('pharmacyPrescriptionDate')?.value || '',
@@ -7589,6 +7715,7 @@ function updatePharmacyPrescriptionFields(items = activeOrders[CART_ID]?.items) 
   const section = document.getElementById('pharmacyPrescriptionFields');
   if (!section) return;
   updatePharmacyPatientOptions();
+  updatePharmacyHealthcarePrescriptionOptions();
   section.style.display = hasPrescriptionRequiredItem(items) ? 'block' : 'none';
 }
 
@@ -7597,13 +7724,49 @@ function updatePharmacyPatientOptions() {
   if (!select) return;
   const selectedId = select.value;
   select.replaceChildren(new Option('No linked patient profile', ''));
-  customers.forEach(patient => {
+  getHealthcarePatients().forEach(patient => {
     const patientId = String(getEnterpriseRecordId(patient) || '');
     if (patientId) select.add(new Option(patient.name || 'Patient', patientId));
   });
   if ([...select.options].some(option => option.value === selectedId)) {
     select.value = selectedId;
   }
+}
+
+function updatePharmacyHealthcarePrescriptionOptions() {
+  const select = document.getElementById('pharmacyHealthcarePrescription');
+  if (!select) return;
+  const canDispense = settings?.pharmacyMode === true && canPerformAction('pharmacy.prescriptions.dispense');
+  const field = select.closest('.input-row');
+  if (field) field.hidden = !canDispense;
+  const selectedId = select.value;
+  select.replaceChildren(new Option('No linked workflow prescription', ''));
+  if (!canDispense) return;
+  getHealthcarePrescriptions()
+    .filter(({ prescription }) => ['verified', 'partially_dispensed'].includes(prescription.status))
+    .forEach(({ patient, prescription }) => {
+      select.add(new Option(`${patient.name} · ${prescription.medicineName} · ${prescription.status.replaceAll('_', ' ')}`, prescription.id));
+    });
+  if ([...select.options].some(option => option.value === selectedId)) select.value = selectedId;
+}
+
+function selectPharmacyPrescriptionRecord(prescriptionId = '') {
+  const found = getHealthcarePrescriptions().find(({ prescription }) => prescription.id === prescriptionId);
+  if (!found) return;
+  const patientId = String(getEnterpriseRecordId(found.patient) || '');
+  const patientSelect = document.getElementById('pharmacyPatientRecord');
+  if (patientSelect) patientSelect.value = patientId;
+  selectPharmacyPatientRecord(patientId);
+  const patientName = document.getElementById('pharmacyPatientName');
+  const prescriber = document.getElementById('pharmacyPrescriberName');
+  const date = document.getElementById('pharmacyPrescriptionDate');
+  const reference = document.getElementById('pharmacyPrescriptionReference');
+  const directions = document.getElementById('pharmacyPrescriptionDirections');
+  if (patientName) patientName.value = found.patient.name || '';
+  if (prescriber) prescriber.value = found.prescription.prescriberName || '';
+  if (date) date.value = found.prescription.date || '';
+  if (reference) reference.value = found.prescription.reference || '';
+  if (directions) directions.value = found.prescription.directions || '';
 }
 
 function selectPharmacyPatientRecord(patientId = '') {
@@ -7659,18 +7822,14 @@ function applyPharmacyModeUI(enabled = settings?.pharmacyMode === true) {
   ) ? 'flex' : 'none';
   toggleStockMedicineFields();
   updatePharmacyPrescriptionFields();
+  applyHealthcareViewPermissions();
 }
 
 function applyClinicModeUI(enabled = settings?.clinicMode === true) {
   document.body.classList.toggle('clinic-mode', enabled);
   const banner = document.getElementById('clinicModeBanner');
   if (banner) banner.style.display = enabled ? 'block' : 'none';
-
-  const appointmentTab = document.getElementById('healthcareTabAppointments');
-  if (appointmentTab) appointmentTab.hidden = !enabled;
-  document.querySelectorAll('[data-healthcare-clinic-action]').forEach(action => {
-    action.hidden = !enabled;
-  });
+  applyHealthcareViewPermissions();
   if (!enabled && healthcareView === 'appointments') setHealthcareView('overview');
   const patientFields = document.getElementById('healthcareClinicPatientFields');
   if (patientFields) patientFields.hidden = !enabled;
@@ -10127,6 +10286,8 @@ function processBill() { // This now opens the payment modal
   updatePharmacyPatientOptions();
   const patientRecordSelect = document.getElementById('pharmacyPatientRecord');
   if (patientRecordSelect) patientRecordSelect.value = '';
+  const healthcarePrescriptionSelect = document.getElementById('pharmacyHealthcarePrescription');
+  if (healthcarePrescriptionSelect) healthcarePrescriptionSelect.value = '';
   const prescriptionDateField = document.getElementById('pharmacyPrescriptionDate');
   if (prescriptionDateField) prescriptionDateField.value = getLocalDateInputValue();
   const savedPrescription = currentOrder.pharmacyPrescription;
@@ -10139,6 +10300,10 @@ function processBill() { // This now opens the payment modal
     document.getElementById('pharmacyPrescriptionDirections').value = savedPrescription.directions || '';
   }
   updatePharmacyPrescriptionFields(currentOrder.items);
+  if (savedPrescription?.healthcarePrescriptionId && healthcarePrescriptionSelect) {
+    healthcarePrescriptionSelect.value = savedPrescription.healthcarePrescriptionId;
+    selectPharmacyPrescriptionRecord(savedPrescription.healthcarePrescriptionId);
+  }
   toggleDraftPaymentFields();
   document.getElementById('changeDue').textContent = '0.00';
 
@@ -10469,6 +10634,15 @@ async function finalizePayment(isSplit = false) {
       await showAppAlert(prescriptionErrors[0], 'Prescription Details Required');
       return;
     }
+    const healthcarePrescriptionError = validateHealthcarePrescriptionForSale(
+      pharmacyPrescription,
+      currentOrder.items,
+      customer ? getEnterpriseRecordId(customer) : ''
+    );
+    if (healthcarePrescriptionError) {
+      await showAppAlert(healthcarePrescriptionError, 'Healthcare Prescription Check Failed');
+      return;
+    }
   }
   let pharmacySalePlan = null;
   if (!isDraft && settings?.pharmacyMode === true) {
@@ -10484,6 +10658,7 @@ async function finalizePayment(isSplit = false) {
   setPaymentProcessingState(true, navigator.onLine ? 'Saving sale on this device…' : 'Weak network: saving sale locally…', navigator.onLine ? 'info' : 'success');
 
   let waterStationLogWarning = '';
+  let healthcarePrescriptionWarning = '';
   try {
     if (!isDraft && isStockTrackingEnabled()) {
       currentOrder.items.forEach(orderItem => {
@@ -10571,6 +10746,14 @@ async function finalizePayment(isSplit = false) {
     }
 
     await recordTransaction(transaction);
+    if (!isDraft && transaction.pharmacyPrescription?.healthcarePrescriptionId) {
+      try {
+        await applyHealthcarePrescriptionDispense(transaction);
+      } catch (error) {
+        healthcarePrescriptionWarning = error.message || 'The prescription dispensing record could not be updated.';
+        console.error('[HEALTHCARE] Sale was saved, but prescription dispensing history failed:', error);
+      }
+    }
     if (!isDraft && transaction.waterStation) {
       try {
         await recordWaterSaleActivity(transaction);
@@ -10632,6 +10815,12 @@ async function finalizePayment(isSplit = false) {
       await showAppAlert(
         `The sale was completed, but its water-station activity could not be saved. ${waterStationLogWarning}`,
         'Water Station Log Warning'
+      );
+    }
+    if (healthcarePrescriptionWarning) {
+      await showAppAlert(
+        `The sale was completed and pharmacy stock was updated, but prescription history was not. Contact an administrator before attempting another dispense. ${healthcarePrescriptionWarning}`,
+        'Prescription History Warning'
       );
     }
   } catch (error) {
@@ -17040,7 +17229,7 @@ function openStaffPermissionsModal(index) {
   const sectionAccess = [
     ['dashboard', 'Dashboard'], ['sales', 'Sales / Shop'], ['products', 'Products'],
     ['categories', 'Categories'], ['units', 'Units'], ['staff', 'Staff'],
-    ['customers', 'Customers'], ['inventory', 'Inventory'], ['purchases', 'Purchase / Expense'], ['reports', 'Reports'],
+    ['customers', 'Customers'], ['healthcare', 'Healthcare'], ['inventory', 'Inventory'], ['purchases', 'Purchase / Expense'], ['reports', 'Reports'],
     ['audit', 'Audit Report'], ['settings', 'Settings'], ['invoices', 'Invoices'], ['waterstation', 'Water Station']
   ];
 
@@ -17510,9 +17699,12 @@ function renderCustomerList() {
 let healthcareView = 'overview';
 
 function setHealthcareView(view, tabButton) {
-  const views = ['overview', 'patients', 'appointments'];
+  const views = ['overview', 'patients', 'appointments', 'providers', 'services', 'billing', 'prescriptions', 'reports', 'privacy'];
   if (!views.includes(view)) return;
-  if (view === 'appointments' && settings?.clinicMode !== true) return;
+  if (!canAccessHealthcareView(view)) {
+    showAppAlert('You do not have access to this Healthcare section or its required business mode is disabled.', 'Access Denied');
+    return;
+  }
   const tabs = Array.from(document.querySelectorAll('#healthcareTab [role="tab"]'));
   const selectedTab = tabButton || tabs.find(tab => tab.dataset.healthcareView === view);
   if (!selectedTab) return;
@@ -17547,7 +17739,9 @@ function handleHealthcareTabKeydown(event) {
 }
 
 function getHealthcareAppointments() {
-  return customers.flatMap((patient, patientIndex) => (
+  return getHealthcarePatients().flatMap(patient => {
+    const patientIndex = customers.indexOf(patient);
+    return (
     (Array.isArray(patient.clinicAppointments) ? patient.clinicAppointments : [])
       .map((appointment, appointmentIndex) => ({
         patient,
@@ -17556,12 +17750,28 @@ function getHealthcareAppointments() {
         appointmentIndex
       }))
       .filter(entry => entry.appointment && entry.appointment.dateTime)
-  )).sort((a, b) => new Date(a.appointment.dateTime) - new Date(b.appointment.dateTime));
+    );
+  }).sort((a, b) => new Date(a.appointment.dateTime) - new Date(b.appointment.dateTime));
 }
 
 function renderHealthcareSummary(elementId, cards) {
   const summary = document.getElementById(elementId);
   if (!summary) return;
+  const viewBySummaryId = {
+    healthcareOverviewSummary: 'overview',
+    healthcarePatientsSummary: 'patients',
+    healthcareAppointmentsSummary: 'appointments',
+    healthcareProvidersSummary: 'providers',
+    healthcareServicesSummary: 'services',
+    healthcareBillingSummary: 'billing',
+    healthcarePrescriptionsSummary: 'prescriptions',
+    healthcareReportsSummary: 'reports',
+    healthcarePrivacySummary: 'privacy'
+  };
+  if (!canAccessHealthcareView(viewBySummaryId[elementId])) {
+    summary.replaceChildren();
+    return;
+  }
   summary.innerHTML = cards.map(card => `
     <div class="healthcare-summary-card">
       <span class="healthcare-summary-icon" aria-hidden="true">${escapeHtml(card.icon)}</span>
@@ -17572,23 +17782,28 @@ function renderHealthcareSummary(elementId, cards) {
 }
 
 function renderHealthcareSummaries(appointments = getHealthcareAppointments()) {
+  const patients = getHealthcarePatients();
+  const prescriptions = getHealthcarePrescriptions();
   const now = Date.now();
   const upcoming = appointments.filter(({ appointment }) => (
     appointment.status === 'scheduled' && new Date(appointment.dateTime).getTime() >= now
   )).length;
   const checkedIn = appointments.filter(({ appointment }) => appointment.status === 'checked_in').length;
   const completed = appointments.filter(({ appointment }) => appointment.status === 'completed').length;
-  const patientCount = customers.length;
-  const profilesWithBirthDate = customers.filter(patient => patient.patientProfile?.dateOfBirth).length;
-  const patientsWithContact = customers.filter(patient => (
+  const patientCount = patients.length;
+  const profilesWithBirthDate = patients.filter(patient => patient.patientProfile?.dateOfBirth).length;
+  const patientsWithContact = patients.filter(patient => (
     patient.whatsapp || patient.email || patient.contact || patient.phone
   )).length;
+  const billing = getHealthcareBillingRows();
+  const outstanding = billing.reduce((total, row) => total + row.balance, 0);
 
   renderHealthcareSummary('healthcareOverviewSummary', [
     { icon: '👤', value: patientCount, label: 'Registered patients' },
     { icon: '📅', value: appointments.length, label: 'Total appointments' },
     { icon: '⏳', value: upcoming, label: 'Upcoming appointments' },
-    { icon: '✓', value: checkedIn, label: 'Checked in' }
+    { icon: '✓', value: checkedIn, label: 'Checked in' },
+    ...(settings?.pharmacyMode === true ? [{ icon: '℞', value: prescriptions.filter(entry => ['pending', 'verified', 'partially_dispensed'].includes(entry.prescription.status)).length, label: 'Open prescriptions' }] : [])
   ]);
   renderHealthcareSummary('healthcarePatientsSummary', [
     { icon: '👤', value: patientCount, label: 'Registered patients' },
@@ -17601,35 +17816,605 @@ function renderHealthcareSummaries(appointments = getHealthcareAppointments()) {
     { icon: '✓', value: checkedIn, label: 'Checked in' },
     { icon: '✔', value: completed, label: 'Completed' }
   ]);
+  renderHealthcareSummary('healthcareProvidersSummary', [
+    { icon: '🩺', value: getHealthcareProviders().filter(provider => provider.active !== false).length, label: 'Active providers' },
+    { icon: '📅', value: appointments.filter(entry => entry.appointment.status === 'scheduled').length, label: 'Scheduled appointments' }
+  ]);
+  renderHealthcareSummary('healthcareServicesSummary', [
+    { icon: '⚕', value: getHealthcareServices().filter(service => service.active !== false).length, label: 'Active services' },
+    { icon: '📅', value: appointments.filter(entry => entry.appointment.serviceId).length, label: 'Appointments with service' }
+  ]);
+  renderHealthcareSummary('healthcareBillingSummary', [
+    { icon: '🧾', value: billing.length, label: 'Patient invoices' },
+    { icon: '💰', value: formatCurrency(billing.reduce((total, row) => total + row.total, 0)), label: 'Billed' },
+    { icon: '✓', value: formatCurrency(billing.reduce((total, row) => total + row.amountPaid, 0)), label: 'Paid' },
+    { icon: '⏳', value: formatCurrency(outstanding), label: 'Outstanding' }
+  ]);
+  renderHealthcareSummary('healthcarePrescriptionsSummary', [
+    { icon: '℞', value: prescriptions.length, label: 'Total prescriptions' },
+    { icon: '⏳', value: prescriptions.filter(entry => entry.prescription.status === 'pending').length, label: 'Pending review' },
+    { icon: '✓', value: prescriptions.filter(entry => entry.prescription.status === 'verified').length, label: 'Verified' },
+    { icon: '✔', value: prescriptions.filter(entry => entry.prescription.status === 'dispensed').length, label: 'Dispensed' }
+  ]);
+  renderHealthcareSummary('healthcareReportsSummary', [
+    { icon: '👤', value: patientCount, label: 'Patients' },
+    { icon: '📅', value: appointments.length, label: 'Appointments' },
+    { icon: '🧾', value: billing.length, label: 'Invoices' },
+    { icon: '💰', value: formatCurrency(outstanding), label: 'Outstanding' }
+  ]);
+  renderHealthcareSummary('healthcarePrivacySummary', [
+    { icon: '🔐', value: 'Role-based', label: 'Staff access' },
+    { icon: '🧾', value: auditTrail.filter(isHealthcareAuditEntry).length, label: 'Healthcare audit events' }
+  ]);
 }
 
 function renderHealthcarePatients() {
   const tbody = document.getElementById('healthcarePatientListBody');
   if (!tbody) return;
-  tbody.innerHTML = customers.length ? customers.map((patient, index) => {
+  if (!canAccessHealthcareView('patients')) {
+    tbody.replaceChildren();
+    renderClinicAppointments();
+    renderHealthcareProviders();
+    renderHealthcareServices();
+    renderHealthcarePrescriptions();
+    renderHealthcareBilling();
+    renderHealthcareReports();
+    renderHealthcareAudit();
+    return;
+  }
+  const patients = getHealthcarePatients().map(patient => ({ patient, index: customers.indexOf(patient) }));
+  const patientSearch = document.querySelector('[data-table-controls="healthcarePatientListBody"] [data-table-search]')?.value.trim().toLowerCase() || '';
+  const visiblePatients = patients.filter(({ patient }) => !patientSearch || [
+    patient.name,
+    patient.email,
+    patient.whatsapp,
+    patient.address
+  ].some(value => String(value || '').toLowerCase().includes(patientSearch)));
+  tbody.innerHTML = visiblePatients.length ? visiblePatients.map(({ patient, index }, rowIndex) => {
     const patientId = String(getEnterpriseRecordId(patient) || '');
     const dateOfBirth = patient.patientProfile?.dateOfBirth || '';
     const contact = patient.whatsapp || patient.email || patient.contact || patient.phone || '';
+    const patientActions = [
+      canManageHealthcareRecords() ? `<button class="icon-btn" title="Edit patient" onclick="editHealthcarePatient(${index}); event.stopPropagation();">✏️</button>` : '',
+      canPerformAction('healthcare.write') || canPerformAction('customers.delete')
+        ? `<button class="icon-btn" title="Delete patient" onclick="deleteHealthcarePatient('${escapeJsString(patientId)}'); event.stopPropagation();">🗑️</button>`
+        : ''
+    ].join('');
     return `<tr>
-      <td>${index + 1}</td>
+      <td>${rowIndex + 1}</td>
       <td>${escapeHtml(patient.name || '')}</td>
       <td>${escapeHtml(dateOfBirth)}</td>
       <td>${escapeHtml(contact)}</td>
       <td>${escapeHtml(patient.address || '')}</td>
       <td style="white-space:nowrap;">
-        <button class="icon-btn" title="Print patient summary" onclick="printPatientSummary(${index}); event.stopPropagation();">🖨️</button>
-        <button class="icon-btn" title="Edit patient" onclick="editHealthcarePatient(${index}); event.stopPropagation();">✏️</button>
-        <button class="icon-btn" title="Delete patient" onclick="deleteHealthcarePatient('${escapeJsString(patientId)}'); event.stopPropagation();">🗑️</button>
+        ${canAccessHealthcareView('patients') ? `<button class="icon-btn" title="Print patient summary" onclick="printPatientSummary(${index}); event.stopPropagation();">🖨️</button>` : ''}
+        ${patientActions}
       </td>
     </tr>`;
   }).join('') : '<tr><td colspan="6" class="u-text-muted">No patient records yet.</td></tr>';
   renderClinicAppointments();
+  renderHealthcareProviders();
+  renderHealthcareServices();
+  renderHealthcarePrescriptions();
+  renderHealthcareBilling();
+  renderHealthcareReports();
+  renderHealthcareAudit();
 }
 
 window.setHealthcareView = setHealthcareView;
 window.handleHealthcareTabKeydown = handleHealthcareTabKeydown;
 
+function getHealthcareProviders() {
+  return Array.isArray(settings?.healthcareProviders) ? settings.healthcareProviders : [];
+}
+
+function getHealthcareServices() {
+  return Array.isArray(settings?.healthcareServices) ? settings.healthcareServices : [];
+}
+
+async function saveHealthcareSettingsList(key, records) {
+  const result = await persistSettingsRecord({ ...settings, [key]: records });
+  applyRolePermissions();
+  renderHealthcarePatients();
+  if (result.warnings.length) {
+    await showAppAlert(settingsSaveResultMessage(result), 'Saved with Warnings');
+  }
+}
+
+function toggleHealthcareProviderForm(show, index = '') {
+  if (settings?.clinicMode !== true) return showAppAlert('Enable Clinic mode to manage providers.', 'Clinic Mode Required');
+  if (!requireHealthcarePermission('healthcare.providers.write', null, 'provider changes')) return;
+  const form = document.getElementById('healthcareProviderForm');
+  if (!form) return;
+  form.hidden = !show;
+  if (!show) return;
+  const provider = index === '' ? null : getHealthcareProviders()[Number(index)];
+  document.getElementById('healthcareProviderIndex').value = index;
+  document.getElementById('healthcareProviderName').value = provider?.name || '';
+  document.getElementById('healthcareProviderSpecialty').value = provider?.specialty || '';
+  document.getElementById('healthcareProviderAvailability').value = provider?.availability || '';
+}
+
+async function saveHealthcareProvider() {
+  if (settings?.clinicMode !== true) return showAppAlert('Enable Clinic mode to manage providers.', 'Clinic Mode Required');
+  if (!requireHealthcarePermission('healthcare.providers.write', null, 'provider changes')) return;
+  const name = document.getElementById('healthcareProviderName').value.trim();
+  const indexValue = document.getElementById('healthcareProviderIndex').value;
+  const providers = [...getHealthcareProviders()];
+  const index = indexValue === '' ? -1 : Number.parseInt(indexValue, 10);
+  const existing = index >= 0 ? providers[index] : null;
+  try {
+    const provider = createHealthcareProvider({
+      id: existing?.id || createEntityId('healthcareProvider', { name, createdAt: new Date().toISOString() }),
+      name,
+      specialty: document.getElementById('healthcareProviderSpecialty').value,
+      availability: document.getElementById('healthcareProviderAvailability').value
+    });
+    providers[index >= 0 ? index : providers.length] = { ...existing, ...provider };
+    await saveHealthcareSettingsList('healthcareProviders', providers);
+    toggleHealthcareProviderForm(false);
+    auditMutation(existing ? 'healthcare_provider_updated' : 'healthcare_provider_created', 'healthcare', { providerId: provider.id });
+  } catch (error) {
+    console.error('[HEALTHCARE] Provider save failed:', error);
+    await showAppAlert(error.message || 'The provider could not be saved.', 'Provider Save Failed');
+  }
+}
+
+async function deleteHealthcareProvider(providerId) {
+  if (settings?.clinicMode !== true) return showAppAlert('Enable Clinic mode to manage providers.', 'Clinic Mode Required');
+  if (!requireHealthcarePermission('healthcare.providers.write', null, 'provider changes')) return;
+  const provider = getHealthcareProviders().find(entry => entry.id === providerId);
+  if (!provider) return;
+  const confirmation = await showAppConfirm(`Remove provider "${provider.name}" from the active provider list? Existing appointments keep their saved provider name.`, 'Remove Provider', 'Remove', 'Cancel');
+  if (!confirmation?.confirmed) return;
+  try {
+    await saveHealthcareSettingsList('healthcareProviders', getHealthcareProviders().filter(entry => entry.id !== providerId));
+    auditMutation('healthcare_provider_removed', 'healthcare', { providerId });
+  } catch (error) {
+    console.error('[HEALTHCARE] Provider removal failed:', error);
+    await showAppAlert('The provider could not be removed. Please try again.', 'Provider Removal Failed');
+  }
+}
+
+function toggleHealthcareServiceForm(show, index = '') {
+  if (settings?.clinicMode !== true) return showAppAlert('Enable Clinic mode to manage services.', 'Clinic Mode Required');
+  if (!requireHealthcarePermission('healthcare.services.write', null, 'service changes')) return;
+  const form = document.getElementById('healthcareServiceForm');
+  if (!form) return;
+  form.hidden = !show;
+  if (!show) return;
+  const service = index === '' ? null : getHealthcareServices()[Number(index)];
+  document.getElementById('healthcareServiceIndex').value = index;
+  document.getElementById('healthcareServiceName').value = service?.name || '';
+  document.getElementById('healthcareServiceDuration').value = service?.durationMinutes || '';
+  document.getElementById('healthcareServiceFee').value = service?.fee ?? '';
+}
+
+async function saveHealthcareService() {
+  if (settings?.clinicMode !== true) return showAppAlert('Enable Clinic mode to manage services.', 'Clinic Mode Required');
+  if (!requireHealthcarePermission('healthcare.services.write', null, 'service changes')) return;
+  const name = document.getElementById('healthcareServiceName').value.trim();
+  const indexValue = document.getElementById('healthcareServiceIndex').value;
+  const services = [...getHealthcareServices()];
+  const index = indexValue === '' ? -1 : Number.parseInt(indexValue, 10);
+  const existing = index >= 0 ? services[index] : null;
+  try {
+    const service = createHealthcareService({
+      id: existing?.id || createEntityId('healthcareService', { name, createdAt: new Date().toISOString() }),
+      name,
+      durationMinutes: document.getElementById('healthcareServiceDuration').value,
+      fee: document.getElementById('healthcareServiceFee').value
+    });
+    services[index >= 0 ? index : services.length] = { ...existing, ...service };
+    await saveHealthcareSettingsList('healthcareServices', services);
+    toggleHealthcareServiceForm(false);
+    auditMutation(existing ? 'healthcare_service_updated' : 'healthcare_service_created', 'healthcare', { serviceId: service.id });
+  } catch (error) {
+    console.error('[HEALTHCARE] Service save failed:', error);
+    await showAppAlert(error.message || 'The service could not be saved.', 'Service Save Failed');
+  }
+}
+
+async function deleteHealthcareService(serviceId) {
+  if (settings?.clinicMode !== true) return showAppAlert('Enable Clinic mode to manage services.', 'Clinic Mode Required');
+  if (!requireHealthcarePermission('healthcare.services.write', null, 'service changes')) return;
+  const service = getHealthcareServices().find(entry => entry.id === serviceId);
+  if (!service) return;
+  const confirmation = await showAppConfirm(`Remove service "${service.name}" from the active service list? Existing appointments keep their saved service name.`, 'Remove Service', 'Remove', 'Cancel');
+  if (!confirmation?.confirmed) return;
+  try {
+    await saveHealthcareSettingsList('healthcareServices', getHealthcareServices().filter(entry => entry.id !== serviceId));
+    auditMutation('healthcare_service_removed', 'healthcare', { serviceId });
+  } catch (error) {
+    console.error('[HEALTHCARE] Service removal failed:', error);
+    await showAppAlert('The service could not be removed. Please try again.', 'Service Removal Failed');
+  }
+}
+
+function renderHealthcareProviders() {
+  const body = document.getElementById('healthcareProvidersBody');
+  if (!body) return;
+  if (!canAccessHealthcareView('providers')) {
+    body.replaceChildren();
+    return;
+  }
+  const providers = getHealthcareProviders();
+  body.innerHTML = providers.length ? providers.map((provider, index) => {
+    const appointmentCount = getHealthcareAppointments().filter(entry => entry.appointment.providerId === provider.id).length;
+    return `<tr>
+      <td>${escapeHtml(provider.name || '')}</td>
+      <td>${escapeHtml(provider.specialty || '')}</td>
+      <td>${escapeHtml(provider.availability || 'Not specified')}</td>
+      <td>${appointmentCount}</td>
+      <td><button class="btn btn-secondary" type="button" data-action-permission="healthcare.providers.write" onclick="toggleHealthcareProviderForm(true, '${index}')">Edit</button>
+        <button class="btn btn-secondary" type="button" data-action-permission="healthcare.providers.write" onclick="deleteHealthcareProvider('${escapeJsString(provider.id)}')">Remove</button></td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="5" class="u-text-muted">No providers have been added.</td></tr>';
+  populateHealthcareAppointmentOptions();
+}
+
+function renderHealthcareServices() {
+  const body = document.getElementById('healthcareServicesBody');
+  if (!body) return;
+  if (!canAccessHealthcareView('services')) {
+    body.replaceChildren();
+    return;
+  }
+  const services = getHealthcareServices();
+  body.innerHTML = services.length ? services.map((service, index) => {
+    const providerNames = (service.providerIds || [])
+      .map(id => getHealthcareProviders().find(provider => provider.id === id)?.name)
+      .filter(Boolean).join(', ');
+    return `<tr>
+      <td>${escapeHtml(service.name || '')}</td>
+      <td>${Number(service.durationMinutes) || 0} min</td>
+      <td>${escapeHtml(getCurrencySymbol())}${formatCurrency(Number(service.fee) || 0)}</td>
+      <td>${escapeHtml(providerNames || 'Any provider')}</td>
+      <td><button class="btn btn-secondary" type="button" data-action-permission="healthcare.services.write" onclick="toggleHealthcareServiceForm(true, '${index}')">Edit</button>
+        <button class="btn btn-secondary" type="button" data-action-permission="healthcare.services.write" onclick="deleteHealthcareService('${escapeJsString(service.id)}')">Remove</button></td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="5" class="u-text-muted">No services have been added.</td></tr>';
+  populateHealthcareAppointmentOptions();
+}
+
+function populateHealthcareAppointmentOptions() {
+  const providerSelect = document.getElementById('clinicAppointmentProvider');
+  if (providerSelect) {
+    const selected = providerSelect.value;
+    providerSelect.replaceChildren(new Option('Any provider', ''));
+    getHealthcareProviders().filter(provider => provider.active !== false).forEach(provider => {
+      providerSelect.add(new Option(provider.name, provider.id));
+    });
+    if ([...providerSelect.options].some(option => option.value === selected)) providerSelect.value = selected;
+  }
+  const serviceSelect = document.getElementById('clinicAppointmentService');
+  if (serviceSelect) {
+    const selected = serviceSelect.value;
+    serviceSelect.replaceChildren(new Option('Select service (optional)', ''));
+    getHealthcareServices().filter(service => service.active !== false).forEach(service => {
+      serviceSelect.add(new Option(`${service.name} · ${Number(service.durationMinutes) || 0} min`, service.id));
+    });
+    if ([...serviceSelect.options].some(option => option.value === selected)) serviceSelect.value = selected;
+  }
+}
+
+function getHealthcareBillingRows() {
+  const patientIds = new Set(getHealthcarePatients().map(patient => String(getEnterpriseRecordId(patient) || '')));
+  return (Array.isArray(transactions) ? transactions : [])
+    .filter(transaction => {
+      const status = String(transaction?.orderStatus || transaction?.status || '').toLowerCase();
+      return patientIds.has(String(transaction?.customerId || ''))
+        && !['draft', 'cancelled', 'canceled', 'void'].includes(status);
+    })
+    .map(transaction => {
+      const total = Number(transaction.total ?? transaction.grandTotal ?? 0) || 0;
+      const amountPaid = Number(transaction.amountPaid) || 0;
+      const balance = Number.isFinite(Number(transaction.balance))
+        ? Math.max(0, Number(transaction.balance))
+        : Math.max(0, total - amountPaid);
+      return { transaction, total, amountPaid, balance };
+    })
+    .sort((left, right) => new Date(right.transaction.date || 0) - new Date(left.transaction.date || 0));
+}
+
+function renderHealthcareBilling() {
+  const body = document.getElementById('healthcareBillingBody');
+  if (!body) return;
+  if (!canAccessHealthcareView('billing')) {
+    body.replaceChildren();
+    return;
+  }
+  const patientsById = new Map(getHealthcarePatients().map(patient => [
+    String(getEnterpriseRecordId(patient) || ''),
+    patient
+  ]));
+  const rows = getHealthcareBillingRows();
+  body.innerHTML = rows.length ? rows.map(({ transaction, total, amountPaid, balance }) => {
+    const date = new Date(transaction.date);
+    return `<tr>
+      <td>${escapeHtml(Number.isFinite(date.getTime()) ? date.toLocaleDateString() : '—')}</td>
+      <td>${escapeHtml(patientsById.get(String(transaction.customerId))?.name || transaction.customerNameReal || 'Patient')}</td>
+      <td>${escapeHtml(transaction.invoiceNumber || transaction.id || '—')}</td>
+      <td>${escapeHtml(getCurrencySymbol())}${formatCurrency(total)}</td>
+      <td>${escapeHtml(getCurrencySymbol())}${formatCurrency(amountPaid)}</td>
+      <td>${escapeHtml(getCurrencySymbol())}${formatCurrency(balance)}</td>
+      <td><button type="button" class="btn btn-secondary" onclick="showTab('invoicesTab', document.querySelector('nav button[onclick*=\\'invoicesTab\\']'))">Open invoices</button></td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="7" class="u-text-muted">No patient invoices are linked yet.</td></tr>';
+}
+
+function renderHealthcareReports() {
+  const target = document.getElementById('healthcareReportsContent');
+  if (!target) return;
+  if (!canAccessHealthcareView('reports')) {
+    target.replaceChildren();
+    return;
+  }
+  const appointments = getHealthcareAppointments();
+  const billing = getHealthcareBillingRows();
+  const prescriptions = getHealthcarePrescriptions();
+  const totalBilled = billing.reduce((total, row) => total + row.total, 0);
+  const totalPaid = billing.reduce((total, row) => total + row.amountPaid, 0);
+  const totalOutstanding = billing.reduce((total, row) => total + row.balance, 0);
+  target.innerHTML = `<div class="u-overflow-x-auto"><table class="table-excel">
+    <thead><tr><th>Measure</th><th>Count / amount</th></tr></thead>
+    <tbody>
+      <tr><td>Registered patients</td><td>${getHealthcarePatients().length}</td></tr>
+      <tr><td>Scheduled appointments</td><td>${appointments.filter(entry => entry.appointment.status === 'scheduled').length}</td></tr>
+      <tr><td>Completed appointments</td><td>${appointments.filter(entry => entry.appointment.status === 'completed').length}</td></tr>
+      <tr><td>Prescriptions awaiting review</td><td>${prescriptions.filter(entry => entry.prescription.status === 'pending').length}</td></tr>
+      <tr><td>Prescriptions dispensed or partially dispensed</td><td>${prescriptions.filter(entry => ['dispensed', 'partially_dispensed'].includes(entry.prescription.status)).length}</td></tr>
+      <tr><td>Patient invoices</td><td>${billing.length}</td></tr>
+      <tr><td>Total billed</td><td>${escapeHtml(getCurrencySymbol())}${formatCurrency(totalBilled)}</td></tr>
+      <tr><td>Total paid</td><td>${escapeHtml(getCurrencySymbol())}${formatCurrency(totalPaid)}</td></tr>
+      <tr><td>Outstanding balances</td><td>${escapeHtml(getCurrencySymbol())}${formatCurrency(totalOutstanding)}</td></tr>
+    </tbody>
+  </table></div>`;
+}
+
+function getHealthcarePrescriptions() {
+  return getHealthcarePatients().flatMap(patient => (
+    (Array.isArray(patient.patientProfile?.prescriptions) ? patient.patientProfile.prescriptions : [])
+      .map(prescription => ({ patient, prescription }))
+  )).sort((left, right) => (
+    String(right.prescription.date || '').localeCompare(String(left.prescription.date || ''))
+  ));
+}
+
+function populateHealthcarePrescriptionFormOptions() {
+  const patientSelect = document.getElementById('healthcarePrescriptionPatient');
+  if (patientSelect) {
+    const previous = patientSelect.value;
+    patientSelect.replaceChildren(new Option('Select patient', ''));
+    getHealthcarePatients().forEach(patient => {
+      const id = String(getEnterpriseRecordId(patient) || '');
+      if (id) patientSelect.add(new Option(patient.name || 'Patient', id));
+    });
+    if ([...patientSelect.options].some(option => option.value === previous)) patientSelect.value = previous;
+  }
+  const medicineSelect = document.getElementById('healthcarePrescriptionMedicine');
+  if (medicineSelect) {
+    const previous = medicineSelect.value;
+    medicineSelect.replaceChildren(new Option('Select medicine', ''));
+    menu.filter(product => product?.isMedicine === true).forEach(product => {
+      const productId = getPharmacyProductKey(product);
+      if (productId) medicineSelect.add(new Option(product.name, productId));
+    });
+    if ([...medicineSelect.options].some(option => option.value === previous)) medicineSelect.value = previous;
+  }
+}
+
+function toggleHealthcarePrescriptionForm(show) {
+  if (settings?.pharmacyMode !== true) return showAppAlert('Enable Pharmacy mode to manage prescriptions.', 'Pharmacy Mode Required');
+  if (!requireActionPermission('pharmacy.prescriptions.write', 'prescription entry')) return;
+  const form = document.getElementById('healthcarePrescriptionForm');
+  if (!form) return;
+  form.hidden = !show;
+  if (!show) return;
+  populateHealthcarePrescriptionFormOptions();
+  document.getElementById('healthcarePrescriptionDate').value = getLocalDateInputValue();
+  document.getElementById('healthcarePrescriptionQuantity').value = '';
+  document.getElementById('healthcarePrescriptionPrescriber').value = '';
+  document.getElementById('healthcarePrescriptionReference').value = '';
+  document.getElementById('healthcarePrescriptionDirections').value = '';
+}
+
+async function saveHealthcarePrescription() {
+  if (!requireActionPermission('pharmacy.prescriptions.write', 'prescription entry')) return;
+  if (settings?.pharmacyMode !== true) return showAppAlert('Enable Pharmacy mode to manage prescriptions.', 'Pharmacy Mode Required');
+  const patientId = document.getElementById('healthcarePrescriptionPatient').value;
+  const medicineProductId = document.getElementById('healthcarePrescriptionMedicine').value;
+  const patient = getHealthcarePatients().find(entry => String(getEnterpriseRecordId(entry) || '') === patientId);
+  const medicine = menu.find(entry => getPharmacyProductKey(entry) === medicineProductId && entry.isMedicine === true);
+  if (!patient || !medicine) return showAppAlert('Select a registered patient and a medicine record.', 'Prescription Details Required');
+  try {
+    const createdAt = new Date().toISOString();
+    const prescription = createHealthcarePrescription({
+      id: createEntityId('healthcarePrescription', {
+        patientId,
+        medicineProductId,
+        reference: document.getElementById('healthcarePrescriptionReference').value.trim(),
+        createdAt
+      }),
+      patientId,
+      patientName: patient.name,
+      prescriberName: document.getElementById('healthcarePrescriptionPrescriber').value,
+      date: document.getElementById('healthcarePrescriptionDate').value,
+      reference: document.getElementById('healthcarePrescriptionReference').value,
+      medicineProductId,
+      medicineName: medicine.name,
+      prescribedQuantity: document.getElementById('healthcarePrescriptionQuantity').value,
+      directions: document.getElementById('healthcarePrescriptionDirections').value,
+      createdAt,
+      createdBy: getCurrentStaffId()
+    });
+    const patientIndex = customers.indexOf(patient);
+    const updatedPatient = enrichEnterpriseRecord('customers', {
+      ...patient,
+      isHealthcarePatient: true,
+      patientProfile: {
+        ...(patient.patientProfile || {}),
+        prescriptions: [...(Array.isArray(patient.patientProfile?.prescriptions) ? patient.patientProfile.prescriptions : []), prescription]
+      }
+    }, patient);
+    customers[patientIndex] = updatedPatient;
+    enqueueEnterpriseRecordChange('customers', updatedPatient, 'upsert').catch(console.warn);
+    appendAuditEvent('healthcare_prescription_created', { patientId, prescriptionId: prescription.id });
+    auditMutation('healthcare_prescription_created', 'patients', { patientId, prescriptionId: prescription.id });
+    await saveData();
+    toggleHealthcarePrescriptionForm(false);
+    renderHealthcarePatients();
+  } catch (error) {
+    console.error('[HEALTHCARE] Prescription save failed:', error);
+    await showAppAlert(error.message || 'The prescription could not be saved.', 'Prescription Save Failed');
+  }
+}
+
+async function updateHealthcarePrescription(patientId, prescriptionId, nextStatus) {
+  if (!requireActionPermission('pharmacy.prescriptions.review', 'prescription review')) return;
+  if (settings?.pharmacyMode !== true) return showAppAlert('Enable Pharmacy mode to manage prescriptions.', 'Pharmacy Mode Required');
+  const patientIndex = customers.findIndex(entry => String(getEnterpriseRecordId(entry) || '') === patientId);
+  const patient = customers[patientIndex];
+  if (!patient) return;
+  const prescriptions = Array.isArray(patient.patientProfile?.prescriptions) ? patient.patientProfile.prescriptions : [];
+  const prescriptionIndex = prescriptions.findIndex(entry => entry.id === prescriptionId);
+  if (prescriptionIndex < 0) return;
+  const previous = prescriptions[prescriptionIndex];
+  const note = await showAppPrompt('Optional review note. Do not enter diagnosis or treatment advice.', 'Prescription Review', 'Review note');
+  if (note === null) return;
+  let updatedPrescription;
+  try {
+    updatedPrescription = transitionHealthcarePrescription(previous, nextStatus, {
+      updatedBy: getCurrentStaffId(),
+      note
+    });
+  } catch (error) {
+    return showAppAlert(error.message, 'Invalid Prescription Update');
+  }
+  const updatedPatient = enrichEnterpriseRecord('customers', {
+    ...patient,
+    patientProfile: {
+      ...patient.patientProfile,
+      prescriptions: prescriptions.map((entry, index) => index === prescriptionIndex ? updatedPrescription : entry)
+    }
+  }, patient);
+  customers[patientIndex] = updatedPatient;
+  enqueueEnterpriseRecordChange('customers', updatedPatient, 'upsert').catch(console.warn);
+  appendAuditEvent(`healthcare_prescription_${nextStatus}`, { patientId, prescriptionId });
+  auditMutation(`healthcare_prescription_${nextStatus}`, 'patients', { patientId, prescriptionId });
+  await saveData();
+  renderHealthcarePatients();
+}
+
+function renderHealthcarePrescriptions() {
+  const body = document.getElementById('healthcarePrescriptionsBody');
+  if (!body) return;
+  if (!canAccessHealthcareView('prescriptions')) {
+    body.replaceChildren();
+    const form = document.getElementById('healthcarePrescriptionForm');
+    if (form) form.hidden = true;
+    return;
+  }
+  populateHealthcarePrescriptionFormOptions();
+  const records = getHealthcarePrescriptions();
+  body.innerHTML = records.length ? records.map(({ patient, prescription }) => {
+    const patientId = String(getEnterpriseRecordId(patient) || '');
+    const dispensed = Number(prescription.dispensedQuantity) || 0;
+    let actions = '';
+    if (prescription.status === 'pending' && canPerformAction('pharmacy.prescriptions.review')) {
+      actions += `<button class="btn btn-secondary" type="button" onclick="updateHealthcarePrescription('${escapeJsString(patientId)}', '${escapeJsString(prescription.id)}', 'verified')">Verify</button>`;
+    }
+    if (['pending', 'verified', 'partially_dispensed'].includes(prescription.status)
+      && canPerformAction('pharmacy.prescriptions.review')) {
+      actions += `<button class="btn btn-secondary" type="button" onclick="updateHealthcarePrescription('${escapeJsString(patientId)}', '${escapeJsString(prescription.id)}', 'cancelled')">Cancel</button>`;
+    }
+    return `<tr>
+      <td>${escapeHtml(prescription.date || '')}</td>
+      <td>${escapeHtml(patient.name || prescription.patientName || '')}</td>
+      <td>${escapeHtml(prescription.prescriberName || '')}</td>
+      <td>${escapeHtml(prescription.medicineName || '')}<small class="u-block">${escapeHtml(prescription.directions || '')}</small></td>
+      <td>${Number(prescription.prescribedQuantity) || 0}</td>
+      <td>${dispensed}</td>
+      <td>${escapeHtml(String(prescription.status || 'pending').replaceAll('_', ' '))}</td>
+      <td>${actions || '—'}</td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="8" class="u-text-muted">No prescription records yet.</td></tr>';
+}
+
+async function applyHealthcarePrescriptionDispense(transaction) {
+  if (settings?.pharmacyMode !== true) throw new Error('Enable Pharmacy mode before dispensing a prescription.');
+  if (!canPerformAction('pharmacy.prescriptions.dispense')) {
+    throw new Error('You do not have permission to dispense from a Healthcare prescription.');
+  }
+  const prescriptionId = transaction?.pharmacyPrescription?.healthcarePrescriptionId;
+  const patientId = transaction?.pharmacyPrescription?.patientId;
+  if (!prescriptionId || !patientId) return;
+  const patientIndex = customers.findIndex(entry => String(getEnterpriseRecordId(entry) || '') === String(patientId));
+  const patient = customers[patientIndex];
+  if (!patient) throw new Error('The prescription patient record is no longer available.');
+  const prescriptions = Array.isArray(patient.patientProfile?.prescriptions) ? patient.patientProfile.prescriptions : [];
+  const prescriptionIndex = prescriptions.findIndex(entry => entry.id === prescriptionId);
+  if (prescriptionIndex < 0) throw new Error('The linked prescription record could not be found.');
+  const prescription = prescriptions[prescriptionIndex];
+  const quantity = (Array.isArray(transaction.items) ? transaction.items : [])
+    .filter(item => getPharmacyProductKey(findProductForTransactionItem(item)) === prescription.medicineProductId)
+    .reduce((total, item) => total + (parseInt(item.qty ?? item.quantity, 10) || 0), 0);
+  if (quantity <= 0) throw new Error('The sale does not contain the prescribed medicine.');
+  const allocations = (Array.isArray(transaction.items) ? transaction.items : [])
+    .filter(item => getPharmacyProductKey(findProductForTransactionItem(item)) === prescription.medicineProductId)
+    .flatMap(item => Array.isArray(item.batchAllocations) ? item.batchAllocations : []);
+  const updatedPrescription = recordHealthcarePrescriptionDispense(prescription, {
+    quantity,
+    allocations,
+    saleId: transaction.invoiceNumber || transaction.id || '',
+    dispensedBy: getCurrentStaffId()
+  });
+  const updatedPatient = enrichEnterpriseRecord('customers', {
+    ...patient,
+    patientProfile: {
+      ...patient.patientProfile,
+      prescriptions: prescriptions.map((entry, index) => index === prescriptionIndex ? updatedPrescription : entry)
+    }
+  }, patient);
+  customers[patientIndex] = updatedPatient;
+  enqueueEnterpriseRecordChange('customers', updatedPatient, 'upsert').catch(console.warn);
+  appendAuditEvent('healthcare_prescription_dispensed', {
+    patientId,
+    prescriptionId,
+    saleId: transaction.invoiceNumber || transaction.id || '',
+    quantity
+  });
+  auditMutation('healthcare_prescription_dispensed', 'patients', { patientId, prescriptionId, quantity });
+  await saveData();
+}
+
+function isHealthcareAuditEntry(entry) {
+  const eventType = String(entry?.eventType || entry?.type || '').toLowerCase();
+  return /patient|clinic_appointment|healthcare_|prescription/.test(eventType);
+}
+
+function renderHealthcareAudit() {
+  const body = document.getElementById('healthcareAuditBody');
+  if (!body) return;
+  if (!canAccessHealthcareView('privacy')) {
+    body.replaceChildren();
+    return;
+  }
+  const events = auditTrail.filter(isHealthcareAuditEntry).slice(-50).reverse();
+  body.innerHTML = events.length ? events.map(entry => {
+    const details = entry.details && typeof entry.details === 'object' ? entry.details : {};
+    const reference = details.prescriptionId || details.patientId || details.appointmentId || details.providerId || details.serviceId || '';
+    const date = new Date(entry.timestamp);
+    return `<tr><td>${escapeHtml(Number.isFinite(date.getTime()) ? date.toLocaleString() : '—')}</td>
+      <td>${escapeHtml(entry.eventType || entry.type || '')}</td>
+      <td>${escapeHtml(entry.staffId || entry.changedBy || '')}</td>
+      <td>${escapeHtml(reference)}</td></tr>`;
+  }).join('') : '<tr><td colspan="4" class="u-text-muted">No Healthcare events have been recorded.</td></tr>';
+}
+
 function toggleHealthcarePatientForm(show) {
+  if (show && !isPatientMode()) return showAppAlert('Enable Clinic or Pharmacy mode to manage patient records.', 'Healthcare Mode Required');
+  if (show && !requireHealthcarePermission('healthcare.write', 'customers.edit', 'patient records')) return;
   const form = document.getElementById('healthcarePatientFormContainer');
   if (!form) return;
   form.style.display = show ? 'block' : 'none';
@@ -17645,6 +18430,8 @@ function toggleHealthcarePatientForm(show) {
 }
 
 function editHealthcarePatient(index) {
+  if (!isPatientMode()) return showAppAlert('Enable Clinic or Pharmacy mode to manage patient records.', 'Healthcare Mode Required');
+  if (!requireHealthcarePermission('healthcare.write', 'customers.edit', 'patient records')) return;
   const patient = customers[index];
   if (!patient) return;
   toggleHealthcarePatientForm(true);
@@ -17659,7 +18446,8 @@ function editHealthcarePatient(index) {
 }
 
 function saveHealthcarePatient() {
-  if (!requireActionPermission('customers.edit', 'patient records')) return;
+  if (!isPatientMode()) return showAppAlert('Enable Clinic or Pharmacy mode to manage patient records.', 'Healthcare Mode Required');
+  if (!requireHealthcarePermission('healthcare.write', 'customers.edit', 'patient records')) return;
   const name = document.getElementById('healthcarePatientNameInput').value.trim();
   if (!name) return showAppAlert('Patient name is required.', 'Patient Required');
   const indexValue = document.getElementById('healthcarePatientIndex').value;
@@ -17691,6 +18479,7 @@ function saveHealthcarePatient() {
     adjustments: existingPatient?.adjustments || [],
     loyaltyLedger: existingPatient?.loyaltyLedger || [],
     lastTransactionDate: existingPatient?.lastTransactionDate || new Date().toISOString(),
+    isHealthcarePatient: true,
     ...(patientProfile ? { patientProfile } : {}),
     clinicAppointments: existingPatient?.clinicAppointments || []
   }, existingPatient);
@@ -17711,7 +18500,8 @@ function saveHealthcarePatient() {
 }
 
 async function deleteHealthcarePatient(patientId) {
-  if (!requireActionPermission('customers.delete', 'patient record deletion')) return;
+  if (!isPatientMode()) return showAppAlert('Enable Clinic or Pharmacy mode to manage patient records.', 'Healthcare Mode Required');
+  if (!requireHealthcarePermission('healthcare.write', 'customers.delete', 'patient record deletion')) return;
   const index = customers.findIndex(patient => String(getEnterpriseRecordId(patient) || '') === String(patientId));
   const patient = customers[index];
   if (!patient) return;
@@ -17735,12 +18525,17 @@ function renderClinicAppointments() {
   const patientSelect = document.getElementById('clinicAppointmentPatient');
   const tbody = document.getElementById('clinicAppointmentListBody');
   if (!patientSelect || !tbody) return;
+  if (!canAccessHealthcareView('appointments')) {
+    patientSelect.replaceChildren();
+    tbody.replaceChildren();
+    return;
+  }
 
   const selectedPatientId = patientSelect.value;
-  const patientsWithIds = customers
-    .map((patient, patientIndex) => ({
+  const patientsWithIds = getHealthcarePatients()
+    .map(patient => ({
       patient,
-      patientIndex,
+      patientIndex: customers.indexOf(patient),
       patientId: String(getEnterpriseRecordId(patient) || '')
     }))
     .filter(entry => entry.patientId);
@@ -17754,7 +18549,8 @@ function renderClinicAppointments() {
   }
 
   const scheduleButton = document.getElementById('scheduleClinicAppointmentButton');
-  if (scheduleButton) scheduleButton.disabled = patientsWithIds.length === 0;
+  if (scheduleButton) scheduleButton.disabled = patientsWithIds.length === 0
+    || !canPerformAction('healthcare.appointments.write');
 
   const appointments = getHealthcareAppointments();
   renderHealthcareSummaries(appointments);
@@ -17775,30 +18571,39 @@ function renderClinicAppointments() {
         ? 'Invalid date'
         : appointmentDate.toLocaleString();
       const actions = status === 'scheduled'
-        ? `<button class="btn btn-secondary" type="button" onclick="updateClinicAppointmentStatus(${patientIndex}, ${appointmentIndex}, 'checked_in')">Check in</button>
-           <button class="btn btn-secondary" type="button" onclick="updateClinicAppointmentStatus(${patientIndex}, ${appointmentIndex}, 'cancelled')">Cancel</button>`
+        ? `<button class="btn btn-secondary" type="button" data-action-permission="healthcare.appointments.write" onclick="updateClinicAppointmentStatus(${patientIndex}, ${appointmentIndex}, 'checked_in')">Check in</button>
+           <button class="btn btn-secondary" type="button" data-action-permission="healthcare.appointments.write" onclick="updateClinicAppointmentStatus(${patientIndex}, ${appointmentIndex}, 'cancelled')">Cancel</button>`
         : status === 'checked_in'
-          ? `<button class="btn btn-secondary" type="button" onclick="updateClinicAppointmentStatus(${patientIndex}, ${appointmentIndex}, 'completed')">Complete</button>
-             <button class="btn btn-secondary" type="button" onclick="updateClinicAppointmentStatus(${patientIndex}, ${appointmentIndex}, 'cancelled')">Cancel</button>`
+          ? `<button class="btn btn-secondary" type="button" data-action-permission="healthcare.appointments.write" onclick="updateClinicAppointmentStatus(${patientIndex}, ${appointmentIndex}, 'completed')">Complete</button>
+             <button class="btn btn-secondary" type="button" data-action-permission="healthcare.appointments.write" onclick="updateClinicAppointmentStatus(${patientIndex}, ${appointmentIndex}, 'cancelled')">Cancel</button>`
           : '';
       return `<tr>
         <td>${escapeHtml(dateLabel)}</td>
         <td>${escapeHtml(patient.name || 'Patient')}</td>
         <td>${escapeHtml(appointment.providerName || '')}</td>
+        <td>${escapeHtml(appointment.serviceName || '')}</td>
         <td>${escapeHtml(statusLabel)}</td>
         <td>${actions || '—'}</td>
       </tr>`;
     }).join('')
-    : '<tr><td colspan="5" class="u-text-muted">No appointments recorded.</td></tr>';
+    : '<tr><td colspan="6" class="u-text-muted">No appointments recorded.</td></tr>';
+  renderHealthcareSummaries(appointments);
+  populateHealthcareAppointmentOptions();
+  renderHealthcareBilling();
+  renderHealthcareReports();
 }
 
 function scheduleClinicAppointment() {
   if (settings?.clinicMode !== true) return showAppAlert('Enable Clinic mode to schedule appointments.', 'Clinic Mode Required');
-  if (!requireActionPermission('customers.edit', 'patient appointments')) return;
+  if (!requireHealthcarePermission('healthcare.appointments.write', 'customers.edit', 'patient appointments')) return;
 
   const patientId = document.getElementById('clinicAppointmentPatient')?.value || '';
+  const providerId = document.getElementById('clinicAppointmentProvider')?.value || '';
+  const serviceId = document.getElementById('clinicAppointmentService')?.value || '';
   const dateTimeValue = document.getElementById('clinicAppointmentDateTime')?.value || '';
-  const providerName = document.getElementById('clinicAppointmentProvider')?.value.trim() || '';
+  const provider = getHealthcareProviders().find(entry => entry.id === providerId);
+  const service = getHealthcareServices().find(entry => entry.id === serviceId);
+  const providerName = provider?.name || '';
   const appointmentDate = new Date(dateTimeValue);
   if (!patientId) return showAppAlert('Select a patient before scheduling.', 'Patient Required');
   if (!dateTimeValue || Number.isNaN(appointmentDate.getTime())) {
@@ -17808,6 +18613,23 @@ function scheduleClinicAppointment() {
   const patientIndex = customers.findIndex(patient => String(getEnterpriseRecordId(patient) || '') === patientId);
   const patient = customers[patientIndex];
   if (!patient) return showAppAlert('The selected patient is no longer available.', 'Patient Not Found');
+  if ((providerId && !provider) || (serviceId && !service)) {
+    return showAppAlert('The selected provider or service is no longer available. Refresh the form and try again.', 'Appointment Options Changed');
+  }
+  if (provider && provider.active === false) return showAppAlert('Select an active provider.', 'Provider Unavailable');
+  if (service && service.active === false) return showAppAlert('Select an active service.', 'Service Unavailable');
+  const durationMinutes = Number(service?.durationMinutes) || 30;
+  try {
+    if (provider && hasProviderScheduleConflict(getHealthcareAppointments().map(entry => entry.appointment), {
+      providerId,
+      dateTime: dateTimeValue,
+      durationMinutes
+    })) {
+      return showAppAlert('This provider already has an appointment during that time.', 'Provider Schedule Conflict');
+    }
+  } catch (error) {
+    return showAppAlert(error.message, 'Invalid Appointment');
+  }
 
   let appointment;
   try {
@@ -17815,7 +18637,11 @@ function scheduleClinicAppointment() {
       id: createEntityId('clinicAppointment', { patientId, dateTime: appointmentDate.toISOString() }),
       patientId,
       dateTime: appointmentDate.toISOString(),
-      providerName
+      providerName,
+      providerId,
+      serviceId,
+      serviceName: service?.name || '',
+      durationMinutes
     });
   } catch (error) {
     return showAppAlert(error.message, 'Invalid Appointment');
@@ -17837,15 +18663,17 @@ function scheduleClinicAppointment() {
   });
 
   const dateTimeInput = document.getElementById('clinicAppointmentDateTime');
-  const providerInput = document.getElementById('clinicAppointmentProvider');
   if (dateTimeInput) dateTimeInput.value = '';
-  if (providerInput) providerInput.value = '';
+  const providerSelect = document.getElementById('clinicAppointmentProvider');
+  const serviceSelect = document.getElementById('clinicAppointmentService');
+  if (providerSelect) providerSelect.value = '';
+  if (serviceSelect) serviceSelect.value = '';
   renderClinicAppointments();
 }
 
 function updateClinicAppointmentStatus(patientIndex, appointmentIndex, status) {
   if (settings?.clinicMode !== true) return showAppAlert('Enable Clinic mode to manage appointments.', 'Clinic Mode Required');
-  if (!requireActionPermission('customers.edit', 'patient appointments')) return;
+  if (!requireHealthcarePermission('healthcare.appointments.write', 'customers.edit', 'patient appointments')) return;
   const patient = customers[patientIndex];
   const appointments = Array.isArray(patient?.clinicAppointments) ? patient.clinicAppointments : [];
   const appointment = appointments[appointmentIndex];
@@ -23894,6 +24722,8 @@ function applyRolePermissions() {
     isMonitoringMode,
     settings?.enabledModules || [],
     isPatientMode(),
+    settings?.pharmacyMode === true,
+    settings?.clinicMode === true,
     nav.querySelectorAll('button').length
   ]);
   if (permissionStateKey === rolePermissionCacheKey) {
@@ -23961,6 +24791,7 @@ function applyRolePermissions() {
     normalizedPermissions,
     hasFullAccess
   );
+  applyHealthcareViewPermissions();
 
   const securityGroup = document.getElementById('securitySettingsGroup');
   if (securityGroup) securityGroup.style.display = isShopAdmin ? 'block' : 'none';

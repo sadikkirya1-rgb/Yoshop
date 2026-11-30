@@ -380,6 +380,10 @@
             <select id="pharmacyPatientRecord" onchange="selectPharmacyPatientRecord(this.value)"></select>
           </div>
           <div class="input-row">
+            <label for="pharmacyHealthcarePrescription">Verified prescription (optional):</label>
+            <select id="pharmacyHealthcarePrescription" onchange="selectPharmacyPrescriptionRecord(this.value)"></select>
+          </div>
+          <div class="input-row">
             <input id="pharmacyPatientName" type="text" placeholder="Patient name" autocomplete="off">
             <input id="pharmacyPrescriberName" type="text" placeholder="Prescriber name" autocomplete="off">
           </div>
@@ -1221,12 +1225,18 @@
             <h3>🏥 Healthcare</h3>
             <p>Manage patient contacts and basic clinic appointments. This is not a certified medical-record system; do not enter diagnoses or sensitive clinical notes.</p>
           </div>
-          <button type="button" class="btn" onclick="setHealthcareView('patients'); toggleHealthcarePatientForm(true);">➕ Register patient</button>
+          <button type="button" class="btn" data-action-permission="healthcare.write" onclick="setHealthcareView('patients'); toggleHealthcarePatientForm(true);">➕ Register patient</button>
         </div>
         <div class="healthcare-tabs" role="tablist" aria-label="Healthcare sections" onkeydown="handleHealthcareTabKeydown(event)">
           <button type="button" class="healthcare-tab active" id="healthcareTabOverview" role="tab" aria-selected="true" aria-controls="healthcareViewOverview" tabindex="0" data-healthcare-view="overview" onclick="setHealthcareView('overview', this)">Overview</button>
           <button type="button" class="healthcare-tab" id="healthcareTabPatients" role="tab" aria-selected="false" aria-controls="healthcareViewPatients" tabindex="-1" data-healthcare-view="patients" onclick="setHealthcareView('patients', this)">Patients</button>
           <button type="button" class="healthcare-tab" id="healthcareTabAppointments" role="tab" aria-selected="false" aria-controls="healthcareViewAppointments" tabindex="-1" data-healthcare-view="appointments" onclick="setHealthcareView('appointments', this)" hidden>Appointments</button>
+          <button type="button" class="healthcare-tab" id="healthcareTabProviders" role="tab" aria-selected="false" aria-controls="healthcareViewProviders" tabindex="-1" data-healthcare-view="providers" onclick="setHealthcareView('providers', this)" hidden>Providers</button>
+          <button type="button" class="healthcare-tab" id="healthcareTabServices" role="tab" aria-selected="false" aria-controls="healthcareViewServices" tabindex="-1" data-healthcare-view="services" onclick="setHealthcareView('services', this)" hidden>Services</button>
+          <button type="button" class="healthcare-tab" id="healthcareTabBilling" role="tab" aria-selected="false" aria-controls="healthcareViewBilling" tabindex="-1" data-healthcare-view="billing" onclick="setHealthcareView('billing', this)">Billing</button>
+          <button type="button" class="healthcare-tab" id="healthcareTabPrescriptions" role="tab" aria-selected="false" aria-controls="healthcareViewPrescriptions" tabindex="-1" data-healthcare-view="prescriptions" onclick="setHealthcareView('prescriptions', this)" hidden>Prescriptions</button>
+          <button type="button" class="healthcare-tab" id="healthcareTabReports" role="tab" aria-selected="false" aria-controls="healthcareViewReports" tabindex="-1" data-healthcare-view="reports" onclick="setHealthcareView('reports', this)">Reports</button>
+          <button type="button" class="healthcare-tab" id="healthcareTabPrivacy" role="tab" aria-selected="false" aria-controls="healthcareViewPrivacy" tabindex="-1" data-healthcare-view="privacy" onclick="setHealthcareView('privacy', this)">Privacy &amp; Access</button>
         </div>
         <div id="healthcareViewOverview" class="healthcare-view" role="tabpanel" aria-labelledby="healthcareTabOverview" tabindex="0">
           <div id="healthcareOverviewSummary" class="healthcare-summary" role="region" aria-label="Healthcare overview metrics"></div>
@@ -1273,7 +1283,7 @@
             </div>
             <div class="healthcare-view-heading">
               <div><h4>Patients</h4><p>Patient contact information and registration details.</p></div>
-              <button class="btn" type="button" onclick="toggleHealthcarePatientForm(true)">➕ Register Patient</button>
+              <button class="btn" type="button" data-action-permission="healthcare.write" onclick="toggleHealthcarePatientForm(true)">➕ Register Patient</button>
             </div>
             <div class="data-table-toolbar" data-table-controls="healthcarePatientListBody">
               <input type="search" data-table-search placeholder="Search patients..." aria-label="Search patients">
@@ -1296,18 +1306,131 @@
             <div class="input-row">
               <label for="clinicAppointmentPatient">Patient</label>
               <select id="clinicAppointmentPatient"></select>
+              <label for="clinicAppointmentProvider">Provider (optional)</label>
+              <select id="clinicAppointmentProvider"></select>
+              <label for="clinicAppointmentService">Service (optional)</label>
+              <select id="clinicAppointmentService"></select>
               <label for="clinicAppointmentDateTime">Date and time</label>
               <input type="datetime-local" id="clinicAppointmentDateTime">
-              <label for="clinicAppointmentProvider">Provider (optional)</label>
-              <input type="text" id="clinicAppointmentProvider" maxlength="120" placeholder="Provider name">
-              <button class="btn" id="scheduleClinicAppointmentButton" type="button" onclick="scheduleClinicAppointment()">Schedule appointment</button>
+              <button class="btn" id="scheduleClinicAppointmentButton" type="button" data-action-permission="healthcare.appointments.write" onclick="scheduleClinicAppointment()">Schedule appointment</button>
             </div>
             <div class="u-overflow-x-auto">
               <table class="table-excel">
-                <thead><tr><th>Date and time</th><th>Patient</th><th>Provider</th><th>Status</th><th>Actions</th></tr></thead>
+                <thead><tr><th>Date and time</th><th>Patient</th><th>Provider</th><th>Service</th><th>Status</th><th>Actions</th></tr></thead>
                 <tbody id="clinicAppointmentListBody"></tbody>
               </table>
             </div>
+          </div>
+        </div>
+        <div id="healthcareViewProviders" class="healthcare-view" role="tabpanel" aria-labelledby="healthcareTabProviders" tabindex="0" hidden>
+          <div id="healthcareProvidersSummary" class="healthcare-summary" role="region" aria-label="Provider summary metrics"></div>
+          <div class="form-panel">
+            <div class="healthcare-view-heading">
+              <div><h4>Providers</h4><p>Manage provider names, specialties, and availability notes.</p></div>
+              <button class="btn" type="button" data-action-permission="healthcare.providers.write" onclick="toggleHealthcareProviderForm(true)">➕ Add provider</button>
+            </div>
+            <div id="healthcareProviderForm" class="healthcare-record-form" hidden>
+              <input type="hidden" id="healthcareProviderIndex">
+              <div class="input-row">
+                <input id="healthcareProviderName" type="text" maxlength="120" placeholder="Provider name">
+                <input id="healthcareProviderSpecialty" type="text" maxlength="120" placeholder="Specialty / role">
+                <input id="healthcareProviderAvailability" type="text" maxlength="240" placeholder="Availability notes">
+              </div>
+              <div class="input-row">
+                <button class="btn" type="button" data-action-permission="healthcare.providers.write" onclick="saveHealthcareProvider()">Save provider</button>
+                <button class="btn btn-secondary" type="button" onclick="toggleHealthcareProviderForm(false)">Cancel</button>
+              </div>
+            </div>
+            <div class="u-overflow-x-auto"><table class="table-excel">
+              <thead><tr><th>Provider</th><th>Specialty / role</th><th>Availability</th><th>Appointments</th><th>Actions</th></tr></thead>
+              <tbody id="healthcareProvidersBody"></tbody>
+            </table></div>
+          </div>
+        </div>
+        <div id="healthcareViewServices" class="healthcare-view" role="tabpanel" aria-labelledby="healthcareTabServices" tabindex="0" hidden>
+          <div id="healthcareServicesSummary" class="healthcare-summary" role="region" aria-label="Service summary metrics"></div>
+          <div class="form-panel">
+            <div class="healthcare-view-heading">
+              <div><h4>Services</h4><p>Maintain available clinic services and their standard fee/duration. These are operational catalog entries, not treatment recommendations.</p></div>
+              <button class="btn" type="button" data-action-permission="healthcare.services.write" onclick="toggleHealthcareServiceForm(true)">➕ Add service</button>
+            </div>
+            <div id="healthcareServiceForm" class="healthcare-record-form" hidden>
+              <input type="hidden" id="healthcareServiceIndex">
+              <div class="input-row">
+                <input id="healthcareServiceName" type="text" maxlength="120" placeholder="Service name">
+                <input id="healthcareServiceDuration" type="number" min="5" max="1440" step="5" placeholder="Duration in minutes">
+                <input id="healthcareServiceFee" type="number" min="0" step="0.01" placeholder="Standard fee">
+              </div>
+              <div class="input-row">
+                <button class="btn" type="button" data-action-permission="healthcare.services.write" onclick="saveHealthcareService()">Save service</button>
+                <button class="btn btn-secondary" type="button" onclick="toggleHealthcareServiceForm(false)">Cancel</button>
+              </div>
+            </div>
+            <div class="u-overflow-x-auto"><table class="table-excel">
+              <thead><tr><th>Service</th><th>Duration</th><th>Standard fee</th><th>Providers</th><th>Actions</th></tr></thead>
+              <tbody id="healthcareServicesBody"></tbody>
+            </table></div>
+          </div>
+        </div>
+        <div id="healthcareViewBilling" class="healthcare-view" role="tabpanel" aria-labelledby="healthcareTabBilling" tabindex="0" hidden>
+          <div id="healthcareBillingSummary" class="healthcare-summary" role="region" aria-label="Healthcare billing summary"></div>
+          <div class="form-panel">
+            <div class="healthcare-view-heading"><div><h4>Patient billing</h4><p>Read-only links to existing patient invoices and payments. Create and settle invoices through the existing Sales and Invoices workflow.</p></div></div>
+            <div class="u-overflow-x-auto"><table class="table-excel">
+              <thead><tr><th>Date</th><th>Patient</th><th>Invoice</th><th>Total</th><th>Paid</th><th>Balance</th><th>Action</th></tr></thead>
+              <tbody id="healthcareBillingBody"></tbody>
+            </table></div>
+          </div>
+        </div>
+        <div id="healthcareViewPrescriptions" class="healthcare-view" role="tabpanel" aria-labelledby="healthcareTabPrescriptions" tabindex="0" hidden>
+          <div id="healthcarePrescriptionsSummary" class="healthcare-summary" role="region" aria-label="Prescription summary metrics"></div>
+          <div class="form-panel">
+            <div class="healthcare-view-heading">
+              <div><h4>Prescription queue</h4><p>Record prescriber instructions, review, and dispense through a linked Pharmacy sale. This system does not recommend treatment or verify clinical appropriateness.</p></div>
+              <button class="btn" type="button" data-action-permission="pharmacy.prescriptions.write" onclick="toggleHealthcarePrescriptionForm(true)">➕ Record prescription</button>
+            </div>
+            <div id="healthcarePrescriptionForm" class="healthcare-record-form" hidden>
+              <div class="input-row">
+                <select id="healthcarePrescriptionPatient" aria-label="Patient"></select>
+                <select id="healthcarePrescriptionMedicine" aria-label="Medicine"></select>
+                <input id="healthcarePrescriptionPrescriber" type="text" maxlength="120" placeholder="Prescriber name">
+                <input id="healthcarePrescriptionDate" type="date" aria-label="Prescription date">
+                <input id="healthcarePrescriptionReference" type="text" maxlength="120" placeholder="Prescription reference">
+                <input id="healthcarePrescriptionQuantity" type="number" min="1" step="1" placeholder="Prescribed quantity">
+              </div>
+              <textarea id="healthcarePrescriptionDirections" maxlength="1000" placeholder="Prescriber’s directions (record only)" aria-label="Prescriber directions"></textarea>
+              <div class="input-row">
+                <button class="btn" type="button" data-action-permission="pharmacy.prescriptions.write" onclick="saveHealthcarePrescription()">Save to queue</button>
+                <button class="btn btn-secondary" type="button" onclick="toggleHealthcarePrescriptionForm(false)">Cancel</button>
+              </div>
+            </div>
+            <div class="u-overflow-x-auto"><table class="table-excel">
+              <thead><tr><th>Date</th><th>Patient</th><th>Prescriber</th><th>Medicine</th><th>Quantity</th><th>Dispensed</th><th>Status</th><th>Actions</th></tr></thead>
+              <tbody id="healthcarePrescriptionsBody"></tbody>
+            </table></div>
+          </div>
+        </div>
+        <div id="healthcareViewReports" class="healthcare-view" role="tabpanel" aria-labelledby="healthcareTabReports" tabindex="0" hidden>
+          <div id="healthcareReportsSummary" class="healthcare-summary" role="region" aria-label="Healthcare report summary"></div>
+          <div class="form-panel"><h4>Operational report</h4><p class="u-fs-08 u-text-muted">Counts and financial totals are aggregated from existing appointment, prescription, and invoice records. No diagnoses or clinical outcome reports are collected.</p><div id="healthcareReportsContent"></div></div>
+        </div>
+        <div id="healthcareViewPrivacy" class="healthcare-view" role="tabpanel" aria-labelledby="healthcareTabPrivacy" tabindex="0" hidden>
+          <div id="healthcarePrivacySummary" class="healthcare-summary" role="region" aria-label="Privacy and access summary"></div>
+          <div class="form-panel">
+            <h4>Privacy &amp; access</h4>
+            <p>Collect only information needed for registration and operations. This is not a certified electronic health-record system. Do not store diagnoses, treatment plans, or sensitive clinical notes.</p>
+            <ul>
+              <li>Grant staff only the Healthcare and Pharmacy permissions required for their duties.</li>
+              <li>Prescription review and dispensing are separately permission-gated and audited.</li>
+              <li>Patient billing is linked to the existing invoice records.</li>
+              <li>Review local privacy, retention, and regulatory requirements before storing real patient information.</li>
+            </ul>
+            <button type="button" class="btn btn-secondary" onclick="showTab('staffTab', document.querySelector('nav button[onclick*=\\'staffTab\\']'))">Manage staff permissions</button>
+            <h4 class="u-mt-15">Healthcare access and change history</h4>
+            <div class="u-overflow-x-auto"><table class="table-excel">
+              <thead><tr><th>Time</th><th>Event</th><th>Staff</th><th>Record reference</th></tr></thead>
+              <tbody id="healthcareAuditBody"></tbody>
+            </table></div>
           </div>
         </div>
       </section>
