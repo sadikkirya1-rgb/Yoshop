@@ -5526,11 +5526,234 @@ table:not(.payment-modal-content table) td.u-text-break {
   width: 100%;
 }
 
-body.clinic-mode .customer-company-column,
-body.clinic-mode .customer-loyalty-column,
-body.clinic-mode .customer-financial-column,
-body.clinic-mode .customer-financial-filter {
-  display: none;
+#healthcareTab {
+  --healthcare-accent: #087e8b;
+  --healthcare-accent-strong: #06616d;
+  --healthcare-accent-soft: color-mix(in srgb, var(--healthcare-accent) 9%, var(--card));
+  width: 100%;
+  padding: clamp(12px, 2vw, 24px);
+}
+
+#healthcareTab .healthcare-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 20px;
+  padding: clamp(20px, 3vw, 32px);
+  border: 1px solid color-mix(in srgb, var(--healthcare-accent) 20%, var(--border-color));
+  border-radius: 18px;
+  background: linear-gradient(115deg, var(--healthcare-accent-soft), var(--card) 72%);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
+}
+
+#healthcareTab .healthcare-eyebrow {
+  margin: 0 0 6px;
+  color: var(--healthcare-accent);
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.11em;
+}
+
+#healthcareTab .healthcare-heading h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: clamp(1.45rem, 3vw, 2rem);
+  letter-spacing: -0.035em;
+}
+
+#healthcareTab .healthcare-heading p:last-child {
+  max-width: 620px;
+  margin: 8px 0 0;
+  color: color-mix(in srgb, var(--text) 72%, transparent);
+  line-height: 1.55;
+}
+
+#healthcareTab .healthcare-heading > .btn {
+  flex: 0 0 auto;
+  min-height: 44px;
+  margin: 0;
+  border-color: var(--healthcare-accent);
+  border-radius: 10px;
+  background: var(--healthcare-accent);
+  box-shadow: 0 5px 12px color-mix(in srgb, var(--healthcare-accent) 20%, transparent);
+  font-weight: 700;
+}
+
+#healthcareTab .healthcare-tabs {
+  display: flex;
+  gap: 5px;
+  margin-bottom: 20px;
+  padding: 5px;
+  overflow-x: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--text) 3%, var(--card));
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
+}
+
+#healthcareTab .healthcare-tab {
+  flex: 0 0 auto;
+  min-height: 40px;
+  padding: 9px 14px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: color-mix(in srgb, var(--text) 72%, transparent);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+#healthcareTab .healthcare-tab:hover {
+  background: color-mix(in srgb, var(--healthcare-accent) 7%, var(--card));
+  color: var(--healthcare-accent);
+}
+
+#healthcareTab .healthcare-tab.active,
+#healthcareTab .healthcare-tab[aria-selected="true"] {
+  border-color: color-mix(in srgb, var(--healthcare-accent) 18%, var(--border-color));
+  background: var(--card);
+  color: var(--healthcare-accent-strong);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+}
+
+#healthcareTab .healthcare-tab:focus-visible,
+#healthcareTab .healthcare-quick-action:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--healthcare-accent) 35%, transparent);
+  outline-offset: 2px;
+}
+
+#healthcareTab .healthcare-view[hidden],
+#healthcareTab .healthcare-tab[hidden] {
+  display: none !important;
+}
+
+#healthcareTab .healthcare-summary {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 12px;
+  max-width: 100%;
+  overflow-x: auto;
+  margin-bottom: 20px;
+  -webkit-overflow-scrolling: touch;
+}
+
+#healthcareTab .healthcare-summary-card {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) max-content;
+  align-items: center;
+  column-gap: 8px;
+  flex: 0 0 calc((100% - 36px) / 4);
+  min-width: 160px;
+  min-height: 78px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: var(--card);
+}
+
+#healthcareTab .healthcare-summary-icon {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--healthcare-accent) 11%, var(--card));
+  color: var(--healthcare-accent);
+}
+
+#healthcareTab .healthcare-summary-card strong {
+  min-width: 0;
+  max-width: 100%;
+  font-size: clamp(0.85rem, 1.2vw, 1.1rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#healthcareTab .healthcare-summary-label {
+  min-width: 0;
+  color: color-mix(in srgb, var(--text) 68%, transparent);
+  font-size: 0.75rem;
+  font-weight: 650;
+  line-height: 1.2;
+}
+
+#healthcareTab .healthcare-quick-actions {
+  padding: 20px;
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  background: var(--card);
+}
+
+#healthcareTab .healthcare-quick-actions h4,
+#healthcareTab .healthcare-view-heading h4 {
+  margin: 0;
+  color: var(--text);
+  font-size: 1.04rem;
+  font-weight: 750;
+}
+
+#healthcareTab .healthcare-quick-actions p,
+#healthcareTab .healthcare-view-heading p {
+  margin: 5px 0 0;
+  color: color-mix(in srgb, var(--text) 65%, transparent);
+  font-size: 0.83rem;
+  line-height: 1.5;
+}
+
+#healthcareTab .healthcare-quick-action-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  margin-top: 16px;
+}
+
+#healthcareTab .healthcare-quick-action {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--healthcare-accent) 16%, var(--border-color));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--healthcare-accent) 5%, var(--card));
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+#healthcareTab .healthcare-quick-action:hover {
+  border-color: color-mix(in srgb, var(--healthcare-accent) 38%, var(--border-color));
+  background: color-mix(in srgb, var(--healthcare-accent) 9%, var(--card));
+}
+
+#healthcareTab .healthcare-view-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+#healthcareTab .clinic-appointment-workspace {
+  margin: 0;
+}
+
+@media (max-width: 700px) {
+  #healthcareTab .healthcare-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  #healthcareTab .healthcare-summary-card {
+    flex-basis: calc((100% - 12px) / 2);
+  }
 }
 
 .clinic-appointment-workspace {

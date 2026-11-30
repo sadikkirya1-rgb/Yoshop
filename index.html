@@ -634,6 +634,7 @@
       <button onclick="showTab('unitTab', this)"><span>📏</span><span>Units</span></button>
       <button onclick="showTab('staffTab', this)"><span>👥</span><span>Staff</span></button>
       <button onclick="showTab('customerTab', this)"><span>👤</span><span>Customers</span></button>
+      <button id="nav-healthcare-btn" onclick="showTab('healthcareTab', this)" style="display:none;"><span>🏥</span><span>Healthcare</span></button>
       <button onclick="showTab('invoicesTab', this)"><span>📄</span><span>Invoices</span></button>
       <button id="nav-water-station-btn" data-business-module="water-refilling" onclick="showTab('waterStationTab', this)"><span>💧</span><span>Water Station</span></button>
       <button data-business-module="inventory" onclick="showTab('stockTab', this)"><span>📦</span><span>Stock</span></button>
@@ -1150,40 +1151,9 @@
             </div>
             <div class="input-row" id="customerCompanyInputRow"><input type="text" id="customerCompanyInput" placeholder="Company Name (optional)"></div>
             <div class="input-row"><input type="text" id="customerAddressInput" placeholder="Address"></div>
-            <div id="clinicPatientFields" class="clinic-patient-fields" hidden>
-              <div class="input-row">
-                <label for="patientDateOfBirthInput">Date of birth (optional)</label>
-                <input type="date" id="patientDateOfBirthInput">
-              </div>
-              <div class="input-row">
-                <label for="patientEmergencyContactNameInput">Emergency contact (optional)</label>
-                <input type="text" id="patientEmergencyContactNameInput" maxlength="120" placeholder="Contact name">
-                <input type="tel" id="patientEmergencyContactPhoneInput" maxlength="40" placeholder="Contact phone">
-              </div>
-              <p class="u-fs-08 u-text-muted">Collect only information needed for care. Clinic mode currently supports registration and appointment scheduling, not diagnoses or treatment records.</p>
-            </div>
             <div class="input-row" style="justify-content: flex-end;">
               <button class="btn" id="saveCustomerBtn" onclick="addCustomer()">💾 Save Customer</button>
               <button class="btn btn-secondary" onclick="toggleAddCustomerForm(false)">❌ Cancel</button>
-            </div>
-          </div>
-          <div id="clinicAppointmentWorkspace" class="clinic-appointment-workspace" hidden>
-            <h4>Clinic appointments</h4>
-            <p class="u-fs-08 u-text-muted">Basic scheduling and check-in only. Do not enter diagnoses or sensitive clinical notes here.</p>
-            <div class="input-row">
-              <label for="clinicAppointmentPatient">Patient</label>
-              <select id="clinicAppointmentPatient"></select>
-              <label for="clinicAppointmentDateTime">Date and time</label>
-              <input type="datetime-local" id="clinicAppointmentDateTime">
-              <label for="clinicAppointmentProvider">Provider (optional)</label>
-              <input type="text" id="clinicAppointmentProvider" maxlength="120" placeholder="Provider name">
-              <button class="btn" id="scheduleClinicAppointmentButton" type="button" onclick="scheduleClinicAppointment()">Schedule appointment</button>
-            </div>
-            <div class="u-overflow-x-auto">
-              <table class="table-excel">
-                <thead><tr><th>Date and time</th><th>Patient</th><th>Provider</th><th>Status</th><th>Actions</th></tr></thead>
-                <tbody id="clinicAppointmentListBody"></tbody>
-              </table>
             </div>
           </div>
           <div id="customerListHeader" style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
@@ -1241,6 +1211,104 @@
             </thead>
             <tbody id="customerListBody"></tbody>
           </table>
+        </div>
+      </section>
+
+      <section id="healthcareTab" style="display:none;">
+        <div class="healthcare-heading">
+          <div>
+            <p class="healthcare-eyebrow">PATIENT &amp; CLINIC OPERATIONS</p>
+            <h3>🏥 Healthcare</h3>
+            <p>Manage patient contacts and basic clinic appointments. This is not a certified medical-record system; do not enter diagnoses or sensitive clinical notes.</p>
+          </div>
+          <button type="button" class="btn" onclick="setHealthcareView('patients'); toggleHealthcarePatientForm(true);">➕ Register patient</button>
+        </div>
+        <div class="healthcare-tabs" role="tablist" aria-label="Healthcare sections" onkeydown="handleHealthcareTabKeydown(event)">
+          <button type="button" class="healthcare-tab active" id="healthcareTabOverview" role="tab" aria-selected="true" aria-controls="healthcareViewOverview" tabindex="0" data-healthcare-view="overview" onclick="setHealthcareView('overview', this)">Overview</button>
+          <button type="button" class="healthcare-tab" id="healthcareTabPatients" role="tab" aria-selected="false" aria-controls="healthcareViewPatients" tabindex="-1" data-healthcare-view="patients" onclick="setHealthcareView('patients', this)">Patients</button>
+          <button type="button" class="healthcare-tab" id="healthcareTabAppointments" role="tab" aria-selected="false" aria-controls="healthcareViewAppointments" tabindex="-1" data-healthcare-view="appointments" onclick="setHealthcareView('appointments', this)" hidden>Appointments</button>
+        </div>
+        <div id="healthcareViewOverview" class="healthcare-view" role="tabpanel" aria-labelledby="healthcareTabOverview" tabindex="0">
+          <div id="healthcareOverviewSummary" class="healthcare-summary" role="region" aria-label="Healthcare overview metrics"></div>
+          <div class="healthcare-quick-actions">
+            <div>
+              <h4>Quick actions</h4>
+              <p>Open a workspace to view and manage its records.</p>
+            </div>
+            <div class="healthcare-quick-action-grid">
+              <button type="button" class="healthcare-quick-action" onclick="setHealthcareView('patients')"><span aria-hidden="true">👤</span><strong>View patients</strong></button>
+              <button type="button" class="healthcare-quick-action" onclick="setHealthcareView('patients'); toggleHealthcarePatientForm(true);"><span aria-hidden="true">➕</span><strong>Register patient</strong></button>
+              <button type="button" class="healthcare-quick-action" data-healthcare-clinic-action onclick="setHealthcareView('appointments')"><span aria-hidden="true">📅</span><strong>Manage appointments</strong></button>
+            </div>
+          </div>
+        </div>
+        <div id="healthcareViewPatients" class="healthcare-view" role="tabpanel" aria-labelledby="healthcareTabPatients" tabindex="0" hidden>
+          <div id="healthcarePatientsSummary" class="healthcare-summary" role="region" aria-label="Patient summary metrics"></div>
+          <div class="form-panel">
+            <div id="healthcarePatientFormContainer" style="display:none;">
+              <h4 style="margin-top:0;">Register / Edit Patient</h4>
+              <input type="hidden" id="healthcarePatientIndex">
+              <div class="input-row">
+                <input type="text" id="healthcarePatientNameInput" placeholder="Patient Name" class="u-flex-2">
+                <input type="email" id="healthcarePatientEmailInput" placeholder="Email" class="u-flex-2">
+                <input type="text" id="healthcarePatientWhatsAppInput" placeholder="WhatsApp Number" class="u-flex-2">
+              </div>
+              <div class="input-row"><input type="text" id="healthcarePatientAddressInput" placeholder="Address"></div>
+              <div id="healthcareClinicPatientFields" hidden>
+                <div class="input-row">
+                  <label for="healthcarePatientDateOfBirthInput">Date of birth (optional)</label>
+                  <input type="date" id="healthcarePatientDateOfBirthInput">
+                </div>
+                <div class="input-row">
+                  <label for="healthcarePatientEmergencyContactNameInput">Emergency contact (optional)</label>
+                  <input type="text" id="healthcarePatientEmergencyContactNameInput" maxlength="120" placeholder="Contact name">
+                  <input type="tel" id="healthcarePatientEmergencyContactPhoneInput" maxlength="40" placeholder="Contact phone">
+                </div>
+                <p class="u-fs-08 u-text-muted">Collect only information needed for care. Clinic mode supports registration and appointment scheduling only.</p>
+              </div>
+              <div class="input-row" style="justify-content:flex-end;">
+                <button class="btn" type="button" onclick="saveHealthcarePatient()">💾 Save Patient</button>
+                <button class="btn btn-secondary" type="button" onclick="toggleHealthcarePatientForm(false)">❌ Cancel</button>
+              </div>
+            </div>
+            <div class="healthcare-view-heading">
+              <div><h4>Patients</h4><p>Patient contact information and registration details.</p></div>
+              <button class="btn" type="button" onclick="toggleHealthcarePatientForm(true)">➕ Register Patient</button>
+            </div>
+            <div class="data-table-toolbar" data-table-controls="healthcarePatientListBody">
+              <input type="search" data-table-search placeholder="Search patients..." aria-label="Search patients">
+              <button type="button" class="btn btn-secondary" data-table-reset>Clear</button>
+            </div>
+            <div class="u-overflow-x-auto">
+              <table class="u-mt-15 table-excel">
+                <thead><tr><th>#</th><th>Name</th><th>Date of birth</th><th>Contact</th><th>Address</th><th>Actions</th></tr></thead>
+                <tbody id="healthcarePatientListBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+        <div id="healthcareViewAppointments" class="healthcare-view" role="tabpanel" aria-labelledby="healthcareTabAppointments" tabindex="0" hidden>
+          <div id="healthcareAppointmentsSummary" class="healthcare-summary" role="region" aria-label="Appointment summary metrics"></div>
+          <div id="clinicAppointmentWorkspace" class="form-panel clinic-appointment-workspace">
+            <div class="healthcare-view-heading">
+              <div><h4>Clinic appointments</h4><p>Basic scheduling and check-in only. Do not enter diagnoses or sensitive clinical notes.</p></div>
+            </div>
+            <div class="input-row">
+              <label for="clinicAppointmentPatient">Patient</label>
+              <select id="clinicAppointmentPatient"></select>
+              <label for="clinicAppointmentDateTime">Date and time</label>
+              <input type="datetime-local" id="clinicAppointmentDateTime">
+              <label for="clinicAppointmentProvider">Provider (optional)</label>
+              <input type="text" id="clinicAppointmentProvider" maxlength="120" placeholder="Provider name">
+              <button class="btn" id="scheduleClinicAppointmentButton" type="button" onclick="scheduleClinicAppointment()">Schedule appointment</button>
+            </div>
+            <div class="u-overflow-x-auto">
+              <table class="table-excel">
+                <thead><tr><th>Date and time</th><th>Patient</th><th>Provider</th><th>Status</th><th>Actions</th></tr></thead>
+                <tbody id="clinicAppointmentListBody"></tbody>
+              </table>
+            </div>
+          </div>
         </div>
       </section>
 

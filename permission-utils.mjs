@@ -7,6 +7,7 @@ const DEFAULT_PERMISSION_TOKENS = [
   'unitTab',
   'staffTab',
   'customerTab',
+  'healthcareTab',
   'stockTab',
   'purchaseTab',
   'transactionsTab',
@@ -63,6 +64,7 @@ const FEATURE_ALIASES = {
   units: 'unitTab',
   staff: 'staffTab',
   customers: 'customerTab',
+  healthcare: 'healthcareTab',
   purchase: 'purchaseTab',
   purchases: 'purchaseTab',
   expense: 'purchaseTab',
@@ -206,7 +208,7 @@ function getFirstAllowedTab(role, permissions = [], fallback = 'menuTab') {
     units: 'unitTab', staff: 'staffTab', customers: 'customerTab', inventory: 'stockTab',
     purchase: 'purchaseTab', purchases: 'purchaseTab', expense: 'purchaseTab', expenses: 'purchaseTab',
     reports: 'reportsTab', audit: 'auditReportTab', auditreport: 'auditReportTab',
-    waterstation: 'waterStationTab',
+    waterstation: 'waterStationTab', healthcare: 'healthcareTab', patients: 'healthcareTab',
     settings: 'settingsTab', kioskmenu: 'kioskMenuTab', invoice: 'invoicesTab', invoices: 'invoicesTab'
   };
   const directTab = normalizedPermissions.find(permission => permission.endsWith('Tab'));

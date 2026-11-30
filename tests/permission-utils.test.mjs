@@ -28,7 +28,9 @@ test('getEffectivePermissions returns a normalized permission list for staff', (
 
 test('getFirstAllowedTab picks the first allowed tab safely', () => {
   assert.equal(getFirstAllowedTab('staff', ['reportsTab', 'menuTab'], 'menuTab'), 'reportsTab');
+  assert.equal(getFirstAllowedTab('staff', ['healthcareTab'], 'menuTab'), 'healthcareTab');
   assert.equal(getFirstAllowedTab('staff', [], 'menuTab'), 'menuTab');
+  assert.ok(DEFAULT_PERMISSION_TOKENS.includes('healthcareTab'));
 });
 
 test('action permission tokens support section-specific staff actions', () => {
