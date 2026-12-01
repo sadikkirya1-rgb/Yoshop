@@ -136,38 +136,61 @@ export function createRepositoryService(options = {}) {
       const now = Date.now();
       console.log('[SYNC] Flushing sync queue, length:', Array.isArray(queue) ? queue.length : 0);
 
-      let nextActionIndex = 0;
+      const actionGroups = new Map();
+      queue.forEach((action, index) => {
+        const payload = action?.payload || {};
+        const recordId = payload.recordId || payload.id || action?.recordId || action?.id;
+        const key = recordId
+          ? [action?.businessId || '', action?.userId || '', action?.tenantScope || '', action?.entityType || '', recordId].join('|')
+          : `action:${index}`;
+        if (!actionGroups.has(key)) actionGroups.set(key, []);
+        actionGroups.get(key).push({ action, index });
+      });
+      const groups = [...actionGroups.values()];
+      groups.forEach(group => {
+        group.sort((left, right) => {
+          const leftTime = new Date(left.action.updatedAt || left.action.createdAt || 0).getTime() || 0;
+          const rightTime = new Date(right.action.updatedAt || right.action.createdAt || 0).getTime() || 0;
+          return leftTime - rightTime || left.index - right.index;
+        });
+      });
+
+      let nextGroupIndex = 0;
       const processActions = async () => {
-        while (nextActionIndex < queue.length) {
-          const actionIndex = nextActionIndex++;
-          const action = queue[actionIndex];
-          const nextRetryTime = action.nextRetryAt ? new Date(action.nextRetryAt).getTime() : 0;
+        while (nextGroupIndex < groups.length) {
+          const groupIndex = nextGroupIndex++;
+          for (const { action, index: actionIndex } of groups[groupIndex]) {
+            const nextRetryTime = action.nextRetryAt ? new Date(action.nextRetryAt).getTime() : 0;
 
-          if (!force && nextRetryTime && Number.isFinite(nextRetryTime) && nextRetryTime > now) {
-            results[actionIndex] = {
-              id: action.id,
-              status: 'scheduled',
-              nextRetryAt: action.nextRetryAt
-            };
-            continue;
-          }
+            if (!force && nextRetryTime && Number.isFinite(nextRetryTime) && nextRetryTime > now) {
+              results[actionIndex] = {
+                id: action.id,
+                status: 'scheduled',
+                nextRetryAt: action.nextRetryAt
+              };
+              continue;
+            }
 
-          try {
-            console.log('[SYNC] Processing action:', action.id, action.entityType, action.payload && (action.payload.recordId || action.payload.id));
-            await cloudSyncHandler(action);
-            await repository.markSyncActionProcessed(action.id);
-            results[actionIndex] = { id: action.id, status: 'processed' };
-            console.log('[SYNC] Processed action:', action.id);
-          } catch (error) {
-            await repository.markSyncActionFailed(action.id, error.message || 'Sync failed');
-            results[actionIndex] = { id: action.id, status: 'pending', error: error.message || 'Sync failed' };
-            console.warn('[SYNC] Action failed:', action.id, error && error.message);
+            try {
+              console.log('[SYNC] Processing action:', action.id, action.entityType, action.payload && (action.payload.recordId || action.payload.id));
+              if (typeof repository.markSyncActionProcessing === 'function') {
+                await repository.markSyncActionProcessing(action.id);
+              }
+              await cloudSyncHandler(action);
+              await repository.markSyncActionProcessed(action.id);
+              results[actionIndex] = { id: action.id, status: 'processed' };
+              console.log('[SYNC] Processed action:', action.id);
+            } catch (error) {
+              await repository.markSyncActionFailed(action.id, error.message || 'Sync failed');
+              results[actionIndex] = { id: action.id, status: 'pending', error: error.message || 'Sync failed' };
+              console.warn('[SYNC] Action failed:', action.id, error && error.message);
+            }
           }
         }
       };
 
       const requestedConcurrency = Math.floor(Number(options.concurrency) || 8);
-      const concurrency = Math.min(queue.length, Math.max(1, requestedConcurrency));
+      const concurrency = Math.min(groups.length, Math.max(1, requestedConcurrency));
       await Promise.all(Array.from({ length: concurrency }, processActions));
 
       return results.filter(Boolean);

@@ -24,7 +24,7 @@ function createFakeRepository(initialState = {}) {
       return stores.get(`${entityType}:${id}`) || null;
     },
     async enqueueSyncAction(action) {
-      const envelope = { id: action.id || 'sync-1', entityType: action.entityType, payload: action.payload, tenantScope: action.tenantScope };
+      const envelope = { ...action, id: action.id || 'sync-1', entityType: action.entityType, payload: action.payload, tenantScope: action.tenantScope };
       syncQueue.push(envelope);
       return envelope;
     },
@@ -34,6 +34,10 @@ function createFakeRepository(initialState = {}) {
     async markSyncActionProcessed(id) {
       const index = syncQueue.findIndex((item) => item.id === id);
       if (index >= 0) syncQueue.splice(index, 1);
+    },
+    async markSyncActionProcessing(id) {
+      const item = syncQueue.find((entry) => entry.id === id);
+      if (item) item.syncStatus = 'processing';
     },
     async markSyncActionFailed(id, errorMessage) {
       const item = syncQueue.find((entry) => entry.id === id);
@@ -96,6 +100,42 @@ test('createRepositoryService flushes independent queued actions concurrently', 
   assert.equal(results.length, 3);
   assert.equal(results.every(result => result.status === 'processed'), true);
   assert.equal(maxActiveWrites, 3);
+});
+
+test('createRepositoryService serializes queued snapshots for the same record', async () => {
+  const fakeRepository = createFakeRepository();
+  const processedValues = [];
+  let activeWrites = 0;
+  let maxActiveWrites = 0;
+  const service = createRepositoryService({
+    repository: fakeRepository,
+    cloudSyncHandler: async (action) => {
+      activeWrites += 1;
+      maxActiveWrites = Math.max(maxActiveWrites, activeWrites);
+      await new Promise(resolve => setTimeout(resolve, action.payload.value === 'older' ? 10 : 0));
+      processedValues.push(action.payload.value);
+      activeWrites -= 1;
+    }
+  });
+
+  await service.enqueueSyncAction({
+    id: 'sync-new',
+    entityType: 'purchaseOrders',
+    updatedAt: '2026-01-02T00:00:00.000Z',
+    payload: { id: 'purchaseHistory', value: 'newer' }
+  });
+  await service.enqueueSyncAction({
+    id: 'sync-old',
+    entityType: 'purchaseOrders',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    payload: { id: 'purchaseHistory', value: 'older' }
+  });
+
+  const results = await service.flushSyncQueue();
+
+  assert.equal(results.every(result => result.status === 'processed'), true);
+  assert.equal(maxActiveWrites, 1);
+  assert.deepEqual(processedValues, ['older', 'newer']);
 });
 
 test('createRepositoryService processes a larger sync backlog with increased default concurrency', async () => {

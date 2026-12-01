@@ -250,6 +250,12 @@ function canDedupeSyncAction(action = {}) {
   ].includes(action.entityType);
 }
 
+function createUniqueSyncActionId(baseId) {
+  const uniquePart = globalThis.crypto?.randomUUID?.() ||
+    `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  return `${baseId}-sync-${uniquePart}`;
+}
+
 export function buildBusinessSnapshot(payload = {}, context = {}) {
   const now = new Date().toISOString();
   const base = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : { value: payload };
@@ -589,6 +595,14 @@ export function createBusinessRepository(options = {}) {
         const allRequest = objectStore.getAll();
         allRequest.onsuccess = () => {
           const existingItems = allRequest.result || [];
+          if (existingItems.some(existing =>
+            existing &&
+            existing.id === envelope.id &&
+            existing.syncStatus === 'processing'
+          )) {
+            envelope.id = createUniqueSyncActionId(envelope.id);
+          }
+
           const duplicates = existingItems.filter(existing =>
             existing &&
             existing.id !== envelope.id &&
@@ -622,6 +636,28 @@ export function createBusinessRepository(options = {}) {
         const request = objectStore.getAll();
         request.onsuccess = () => resolve(request.result || []);
         request.onerror = () => reject(request.error || new Error('Failed to read sync queue'));
+      });
+    },
+    markSyncActionProcessing: async (id) => {
+      const database = await open();
+      return new Promise((resolve, reject) => {
+        const transaction = database.transaction([queueStoreName], 'readwrite');
+        const objectStore = transaction.objectStore(queueStoreName);
+        const getRequest = objectStore.get(id);
+
+        getRequest.onsuccess = () => {
+          const current = getRequest.result;
+          if (!current) {
+            resolve();
+            return;
+          }
+          current.syncStatus = 'processing';
+          current.lastAttemptAt = new Date().toISOString();
+          const putRequest = objectStore.put(current);
+          putRequest.onsuccess = () => resolve();
+          putRequest.onerror = () => reject(putRequest.error || new Error('Failed to mark sync action as processing'));
+        };
+        getRequest.onerror = () => reject(getRequest.error || new Error('Failed to read sync action'));
       });
     },
     markSyncActionProcessed: async (id) => {

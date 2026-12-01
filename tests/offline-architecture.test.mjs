@@ -22,6 +22,32 @@ test('markSyncActionFailed stores the next retry time instead of retrying immedi
   assert.equal(retryDelay, getSyncRetryDelayMs(1));
 });
 
+test('a new snapshot does not replace an in-flight action for the same record', async () => {
+  const repository = createBusinessRepository({
+    userId: 'purchase-user',
+    deviceId: 'purchase-device',
+    dbName: 'purchase-in-flight-sync-test'
+  });
+  await repository.initialize();
+
+  const first = await repository.enqueueSyncAction({
+    entityType: 'purchaseOrders',
+    payload: { id: 'purchaseHistory', value: [{ id: 'purchase-1' }] }
+  });
+  await repository.markSyncActionProcessing(first.id);
+
+  const second = await repository.enqueueSyncAction({
+    entityType: 'purchaseOrders',
+    payload: { id: 'purchaseHistory', value: [{ id: 'purchase-1' }, { id: 'purchase-2' }] }
+  });
+  const queue = await repository.getSyncQueue();
+
+  assert.notEqual(second.id, first.id);
+  assert.equal(queue.length, 2);
+  assert.equal(queue.find(action => action.id === first.id).syncStatus, 'processing');
+  assert.deepEqual(queue.find(action => action.id === second.id).payload.value.map(record => record.id), ['purchase-1', 'purchase-2']);
+});
+
 test('createEntityId is stable for the same payload', () => {
   const first = createEntityId('transaction', { date: '2026-06-26T00:00:00.000Z', total: 25.5, items: [{ name: 'Coffee', qty: 2 }] });
   const second = createEntityId('transaction', { date: '2026-06-26T00:00:00.000Z', total: 25.5, items: [{ name: 'Coffee', qty: 2 }] });
