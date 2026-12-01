@@ -9,18 +9,6 @@ service firebase.storage {
       );
     }
 
-    function isAuthenticated() {
-      return request.auth != null;
-    }
-
-    function isShopOwner(shopId) {
-      return isAuthenticated()
-        && (
-          firestore.get(/databases/yoshop/documents/users/$(request.auth.uid)).data.businessId == shopId
-          || firestore.get(/databases/yoshop/documents/users/$(request.auth.uid)).data.shopId == shopId
-        );
-    }
-
     function isValidImageUpload() {
       return request.resource != null
         && request.resource.contentType.matches('image/(jpeg|png|gif|webp|jpg)')
@@ -36,16 +24,17 @@ service firebase.storage {
         && isValidImageUpload();
     }
 
-    // Allow authenticated users to upload product/dish images to shops
-    // This supports multi-tenant shops where each shop has its own folder
+    // Legacy shop-scoped objects are read through their download tokens.
+    // New client uploads use users/{uid}: Storage rules can only read the
+    // default Firestore database, while YoShop uses the named "yoshop" database.
     match /shops/{shopId}/branding/{allPaths=**} {
       allow read: if true;
-      allow write: if (isShopOwner(shopId) || isAdmin()) && isValidImageUpload();
+      allow write: if isAdmin() && isValidImageUpload();
     }
 
     match /shops/{shopId}/{allPaths=**} {
-      allow read: if isShopOwner(shopId) || isAdmin();
-      allow write: if (isShopOwner(shopId) || isAdmin()) && isValidImageUpload();
+      allow read: if isAdmin();
+      allow write: if isAdmin() && isValidImageUpload();
     }
 
     // Default: deny all other access

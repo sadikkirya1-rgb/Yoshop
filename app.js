@@ -1674,30 +1674,13 @@ async function compressSelectedDishImage() {
   }
 }
 
-async function resolveTenantBusinessId(uid = getEffectiveUid()) {
-  if (!uid) return null;
-
-  try {
-    const userRef = doc(dbFirestore, 'users', uid);
-    const profileRef = doc(dbFirestore, 'users', uid, 'data', 'shop_profile');
-    const [userSnap, profileSnap] = await Promise.all([getDoc(userRef), getDoc(profileRef)]);
-    const userData = userSnap.exists() ? (userSnap.data() || {}) : {};
-    const profileData = profileSnap.exists() ? (profileSnap.data() || {}) : {};
-    const shopSettings = profileData.settings || {};
-
-    const businessId = userData.businessId || userData.shopId || profileData.businessId || profileData.shopId || shopSettings.businessId || null;
-    return businessId ? String(businessId).trim() : null;
-  } catch (error) {
-    console.warn('resolveTenantBusinessId warning:', error);
-    return null;
+function getTenantStorageRoot(uid = getEffectiveUid()) {
+  if (!uid) {
+    const error = new Error('You must be signed in to upload images.');
+    error.code = 'storage/unauthenticated';
+    throw error;
   }
-}
-
-async function getTenantStorageRoot(uid = getEffectiveUid()) {
-  const businessId = await resolveTenantBusinessId(uid);
-  if (businessId) return `shops/${businessId}`;
-  if (uid) return `users/${uid}`;
-  return 'users/anonymous';
+  return `users/${uid}`;
 }
 
 // Helper function to upload images to Firebase Storage
@@ -1709,15 +1692,15 @@ async function uploadImage(base64Data, path) {
       throw new Error('Image exceeds 1 MB. Please upload an image up to 1 MB.');
     }
 
-    const uid = getEffectiveUid() || 'anonymous';
-    const tenantRoot = await getTenantStorageRoot(uid);
+    const uid = getEffectiveUid();
+    const tenantRoot = getTenantStorageRoot(uid);
     const tenantPath = `${tenantRoot}/${path}`.replace(/\/+/g, '/');
     const storageRef = ref(storage, tenantPath);
     await uploadString(storageRef, base64Data, 'data_url');
     return await getDownloadURL(storageRef);
   } catch (error) {
     if (error.code === 'storage/unauthorized') {
-      console.error("CRITICAL: Firebase Storage permission denied. Please ensure your Storage Security Rules allow writes to the 'shops/' path for authenticated users.");
+      console.error("CRITICAL: Firebase Storage denied the upload. Verify that the signed-in user can write to their users/{uid}/ Storage folder and that the latest Storage rules are deployed.");
     }
     if (error && error.message && error.message.includes('1 MB')) {
       await showImageSizeError(error.message);
@@ -3071,7 +3054,7 @@ async function flushLocalSyncQueue(options = {}) {
   return results;
 }
 
-async function scheduleBackgroundSync({ immediate = false, retryDelayMs = 0 } = {}) {
+async function scheduleBackgroundSync({ immediate = false, retryDelayMs = 0, force = false } = {}) {
   if (!localRepositoryReady || !localRepository || !navigator.onLine || !currentUser) return;
   if (backgroundSyncTimer) {
     if (!immediate) return;
@@ -3101,7 +3084,7 @@ async function scheduleBackgroundSync({ immediate = false, retryDelayMs = 0 } = 
   backgroundSyncTimer = setTimeout(async () => {
     backgroundSyncTimer = null;
     try {
-      await flushLocalSyncQueue();
+      await flushLocalSyncQueue(force ? { force: true } : {});
     } catch (error) {
       console.warn('[SYNC] Background sync failed:', error);
     }
@@ -16474,7 +16457,7 @@ function loadSettings() {
     if (changeBtn) changeBtn.style.display = isEmailUser ? 'block' : 'none';
     if (linkBtn) linkBtn.style.display = (isGoogleUser && !isEmailUser) ? 'block' : 'none';
     // Check for admin notices targeted at this shop and surface them to the owner
-    try { if (typeof window.checkForAdminNoticeForCurrentShop === 'function') { window.checkForAdminNoticeForCurrentShop(); } else if (typeof checkForAdminNoticeForCurrentShop === 'function') { checkForAdminNoticeForCurrentShop(); } } catch (e) { /* non-blocking */ }
+    try { checkForAdminNoticeForCurrentShop(); } catch (e) { /* non-blocking */ }
   }
 
 function closeNoticesPage() {
@@ -21820,7 +21803,12 @@ async function saveNewStockItem() {
   console.log('[DEBUG_STOCK] saveNewStockItem end');
   } catch (errSave) {
     console.error('[DEBUG_STOCK] saveNewStockItem error', errSave);
-    try { showAppAlert('An error occurred while saving the stock item. Check console for details.', 'Save Failed'); } catch (e) {}
+    const message = errSave?.code === 'storage/unauthorized'
+      ? 'The stock image upload was denied, so the item was not saved. Please sign in again and retry. If it continues, contact support.'
+      : errSave?.code === 'storage/unauthenticated'
+        ? 'Please sign in again before uploading a stock image. The item was not saved.'
+        : 'An error occurred while saving the stock item. Check console for details.';
+    try { await showAppAlert(message, errSave?.code?.startsWith('storage/') ? 'Image Upload Failed' : 'Save Failed'); } catch (e) {}
   }
 }
 
@@ -24071,7 +24059,7 @@ async function mainInit() {
     updateOnlineStatus().catch(console.warn);
     window.addEventListener('online', () => {
       renderOfflineAccessCover();
-      scheduleBackgroundSync();
+      scheduleBackgroundSync({ immediate: true, force: true });
       updateOnlineStatus().catch(console.warn);
       if (document.getElementById('appAdminTab')?.classList.contains('active')) {
         switchAppAdminView(activeAppAdminView);
@@ -24333,8 +24321,9 @@ async function mainInit() {
           } else {
             // Admins may still need real-time sync for monitoring
             await setupRealTimeSync(user.uid);
-            await scheduleBackgroundSync();
           }
+
+          await scheduleBackgroundSync({ immediate: true, force: true });
 
           // IMPORTANT: Ensure transactions are loaded from cloud
           // This is a fallback in case the real-time listener hasn't triggered yet
@@ -24462,6 +24451,8 @@ async function mainInit() {
         } else {
           console.log('[SYNC] 📵 App backgrounding - skipping sync (initial load not complete yet)');
         }
+      } else if (currentUser && isInitialLoadComplete) {
+        scheduleBackgroundSync({ immediate: true, force: true });
       }
     });
 
@@ -24471,7 +24462,7 @@ async function mainInit() {
       console.log(`[SYNC] 🌐 Device ${deviceId || 'default'} back online - syncing all data`);
       if (currentUser && isInitialLoadComplete) {
         saveData();
-        scheduleBackgroundSync({ immediate: true });
+        scheduleBackgroundSync({ immediate: true, force: true });
       }
     });
 
