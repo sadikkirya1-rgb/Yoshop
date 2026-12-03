@@ -24,6 +24,44 @@ test('markSyncActionFailed stores the next retry time instead of retrying immedi
   assert.equal(retryDelay, getSyncRetryDelayMs(1));
 });
 
+test('cloud-only mode clears cached records but preserves pending cloud sync actions', async () => {
+  const repository = createBusinessRepository({
+    userId: 'cloud-only-user',
+    deviceId: 'cloud-only-device',
+    dbName: 'cloud-only-cache-test'
+  });
+  await repository.initialize();
+  await repository.saveEntity('products', { id: 'product-1', name: 'Tea' }, { enqueueSync: false });
+  await repository.setMetadata('cloud-only-marker', 'keep');
+  const pendingAction = await repository.enqueueSyncAction({
+    entityType: 'customers',
+    payload: { id: 'customer-1', name: 'Amina' }
+  });
+
+  repository.setCloudOnlyMode(true);
+  await repository.clearBusinessData();
+
+  assert.equal(await repository.getEntity('products', 'product-1'), null);
+  assert.equal(await repository.loadState('settings'), null);
+  assert.equal(await repository.getMetadata('cloud-only-marker'), 'keep');
+  assert.deepEqual((await repository.getSyncQueue()).map(action => action.id), [pendingAction.id]);
+});
+
+test('cloud-only mode queues cloud writes without persisting business records', async () => {
+  const repository = createBusinessRepository({
+    userId: 'cloud-only-write-user',
+    deviceId: 'cloud-only-write-device',
+    dbName: 'cloud-only-write-test',
+    cloudOnlyMode: true
+  });
+  await repository.initialize();
+
+  await repository.saveEntity('products', { id: 'product-2', name: 'Coffee' });
+
+  assert.equal(await repository.getEntity('products', 'product-2'), null);
+  assert.equal((await repository.getSyncQueue()).length, 1);
+});
+
 test('a new snapshot does not replace an in-flight action for the same record', async () => {
   const repository = createBusinessRepository({
     userId: 'purchase-user',

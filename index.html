@@ -2781,6 +2781,15 @@
               <button class="btn" onclick="restoreData()" style="background: #28a745;">Restore</button>
               <button class="btn" onclick="resetApp()" style="background: #dc3545;">Reset App</button>
             </div>
+            <div style="margin-top: 14px; padding: 12px; border: 1px solid var(--border-color); border-radius: 6px;">
+              <strong>Cloud-only business data</strong>
+              <p class="u-fs-08 u-mt-10">This shop-wide option removes the durable business-data cache from devices and requires internet access. Pending changes stay in a temporary sync outbox until the cloud confirms them.</p>
+              <label for="cloudOnlyModeToggle" style="display: flex; align-items: center; gap: 8px; margin-top: 10px;">
+                <input id="cloudOnlyModeToggle" type="checkbox" onchange="saveCloudOnlyMode(this.checked)">
+                <span>Rely on cloud data only (disable offline business-data access)</span>
+              </label>
+              <div id="cloudOnlyModeStatus" class="u-fs-08 u-mt-10" role="status" aria-live="polite"></div>
+            </div>
             <div id="syncHealthPanel"
               style="margin-top: 14px; padding: 12px; border: 1px solid var(--border-color); border-radius: 6px;">
               <div

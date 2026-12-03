@@ -53,9 +53,10 @@ healthMetrics.firebaseCalls    // Total API calls
 - The transaction history loads the newest cloud page first (200 records maximum).
   Older cloud pages are fetched when the user selects **Load older sales** instead
   of being downloaded all at once in the background.
-- Settings are written to the local repository independently from large business
-  collections, then queued immediately for cloud sync. This avoids re-saving and
-  mirroring every product, transaction, and other entity when only settings change.
+- In the default mode, settings are written to the local repository independently
+  from large business collections, then queued immediately for cloud sync. This
+  avoids re-saving and mirroring every entity when only settings change. Cloud-only
+  mode bypasses durable local business-data writes.
 - Transaction rows use a single index pass before rendering visible rows, avoiding
   repeated linear searches as the in-memory history grows.
 - Loading a shop from local storage refreshes only the active section rather than
@@ -94,6 +95,16 @@ healthMetrics.firebaseCalls    // Total API calls
   ordinary sync refreshes do not issue delete actions.
 - IndexedDB remains an offline cache and retry queue; it is not the authority for
   successfully synced records.
+- Shop administrators can enable **Cloud-only business data** in Settings. The
+  setting is shared through the shop profile, prevents durable business-data
+  caching, and requires an internet connection; it overrides the offline PIN
+  bypass. Existing business caches are cleared after pending writes are
+  acknowledged by Firestore.
+- The sync outbox is a deliberate temporary local exception: unsynced writes
+  remain queued until the cloud acknowledges them, and are not cleared by the
+  cache purge. Cloud-only mode cannot apply to a device that has not reconnected
+  to receive the shop policy. Unsaved checkout carts and device/session
+  preferences remain device-local.
 - Unsaved checkout carts, sign-in state, open tabs, filters, and device-specific
   printer/camera preferences remain local to avoid exposing credentials or
   overwriting another device's in-progress checkout.

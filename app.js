@@ -199,6 +199,7 @@ let localRepositoryReady = false;
 let repositoryService = null;
 let cloudRepositoryService = null;
 let pendingSyncQueue = [];
+let activeCloudOnlyMode = false;
 let offlineAccessGranted = false;
 let currentUserPermissions = normalizePermissions(JSON.parse(sessionStorage.getItem('currentUserPermissions') || localStorage.getItem('currentUserPermissions') || '[]'));
 let isPinVerified = (sessionStorage.getItem('isPinVerified') || localStorage.getItem('isPinVerified')) === 'true' && !!currentUserRole;
@@ -1753,6 +1754,52 @@ function getEffectiveUid() {
   return null;
 }
 
+function getCloudOnlyStorageKey(uid = getEffectiveUid()) {
+  return uid ? `cloudOnlyMode_${uid}` : '';
+}
+
+function isCloudOnlyModeEnabled() {
+  if (activeCloudOnlyMode) return true;
+  const key = getCloudOnlyStorageKey();
+  if (!key) return false;
+  try {
+    return localStorage.getItem(key) === 'true';
+  } catch (error) {
+    console.warn('[CLOUD_ONLY] Could not read the local policy marker:', error);
+    return false;
+  }
+}
+
+async function applyCloudOnlyModeToCurrentDevice(enabled) {
+  const key = getCloudOnlyStorageKey();
+  if (!key) return;
+
+  activeCloudOnlyMode = enabled === true;
+  try {
+    if (enabled) localStorage.setItem(key, 'true');
+    else localStorage.removeItem(key);
+  } catch (error) {
+    console.warn('[CLOUD_ONLY] Could not persist the local policy marker:', error);
+  }
+  localRepository?.setCloudOnlyMode?.(enabled);
+  offlineAccessGranted = false;
+  renderOfflineAccessCover();
+  if (enabled) await maybeClearCloudOnlyBusinessCache();
+}
+
+async function maybeClearCloudOnlyBusinessCache() {
+  if (!isCloudOnlyModeEnabled() || !localRepository || typeof localRepository.clearBusinessData !== 'function') return false;
+  const queue = await localRepository.getSyncQueue();
+  const unsyncedTransactions = Array.isArray(transactions)
+    ? transactions.some(transaction => transaction && (
+      transaction.synced === false || transaction.syncStatus === 'pending' || transaction.syncStatus === 'retry'
+    ))
+    : false;
+  if (queue.length || unsyncedTransactions) return false;
+  await localRepository.clearBusinessData();
+  return true;
+}
+
 function isMasterAdminUser() {
   return currentUser && (currentUser.uid === MASTER_APP_ADMIN_UID || currentUser.email === 'sadikkirya@gmail.com');
 }
@@ -2036,7 +2083,14 @@ if (shouldClearLocalDataOnLoad) {
 async function initDB(userId = 'guest') {
   const deviceId = new URLSearchParams(window.location.search).get('device') || '';
   const effectiveUserId = userId || 'guest';
-  localRepository = createBusinessRepository({ userId: effectiveUserId, deviceId });
+  let cloudOnlyMode = false;
+  try {
+    cloudOnlyMode = localStorage.getItem(getCloudOnlyStorageKey(effectiveUserId)) === 'true';
+  } catch (error) {
+    console.warn('[CLOUD_ONLY] Could not read the local policy marker during startup:', error);
+  }
+  activeCloudOnlyMode = cloudOnlyMode;
+  localRepository = createBusinessRepository({ userId: effectiveUserId, deviceId, cloudOnlyMode });
   repositoryService = createRepositoryService({
     repository: localRepository,
     userId: effectiveUserId,
@@ -2774,7 +2828,12 @@ async function backfillEnterpriseRecordCollectionsOnce(uid) {
   if (!uid || !dbFirestore || !localRepositoryReady || !localRepository) return;
 
   const profileSnapshot = await getDoc(doc(dbFirestore, 'users', uid, 'data', 'shop_profile'));
-  const legacyProducts = profileSnapshot.exists() ? getCloudMenuItems(profileSnapshot.data() || {}) : [];
+  const profileData = profileSnapshot.exists() ? profileSnapshot.data() || {} : {};
+  if (profileData.settings?.cloudOnlyMode === true) {
+    await applyCloudOnlyModeToCurrentDevice(true);
+    return;
+  }
+  const legacyProducts = getCloudMenuItems(profileData);
   const metadataKey = `enterpriseRecordBackfill:${uid}`;
   if (typeof localRepository.getMetadata === 'function') {
     const alreadyBackfilled = await localRepository.getMetadata(metadataKey);
@@ -2921,8 +2980,18 @@ async function syncCloudAction(action) {
           : [];
         const protectedArrayFields = ['purchaseHistory', 'wastageLossHistory', 'expenses'];
         const includesProtectedArray = protectedArrayFields.some(field => Array.isArray(safeCloudPayload[field]));
+        const includesSettings = Object.prototype.hasOwnProperty.call(safeCloudPayload, 'settings');
         const buildProfilePayload = (remoteData = {}) => {
           const mergedCloudPayload = { ...safeCloudPayload };
+          if (
+            mergedCloudPayload.settings &&
+            typeof remoteData.settings?.cloudOnlyMode === 'boolean'
+          ) {
+            mergedCloudPayload.settings = {
+              ...mergedCloudPayload.settings,
+              cloudOnlyMode: remoteData.settings.cloudOnlyMode
+            };
+          }
           protectedArrayFields.forEach(field => {
             if (!Array.isArray(mergedCloudPayload[field])) return;
             const existingDeletedIds = Array.isArray(remoteData.authorizedRecordDeletes?.[field])
@@ -2961,7 +3030,7 @@ async function syncCloudAction(action) {
             lastUpdated: syncTimestamp
           });
         };
-        if (includesProtectedArray) {
+        if (includesProtectedArray || includesSettings) {
           await runTransaction(dbFirestore, async transaction => {
             const cloudSnapshot = await transaction.get(shopDocRef);
             const remoteData = cloudSnapshot.exists() ? cloudSnapshot.data() || {} : {};
@@ -3082,6 +3151,13 @@ async function flushLocalSyncQueue(options = {}) {
     ? transactions.filter(transaction => transaction && transaction.synced !== true).length
     : 0;
   const remainingCount = calculatePendingSyncCount(pendingSyncQueue, unsyncedTransactionCount);
+  if (remainingCount === 0 && isCloudOnlyModeEnabled()) {
+    try {
+      await maybeClearCloudOnlyBusinessCache();
+    } catch (error) {
+      console.error('[CLOUD_ONLY] Could not clear the local business cache after sync:', error);
+    }
+  }
   updateSyncPendingNotification({
     pendingCount: remainingCount,
     retryCount: pendingSyncQueue.filter(item => item && (item.syncStatus === 'retry' || item.syncStatus === 'failed')).length
@@ -5245,6 +5321,10 @@ async function saveData(syncToCloud = true, options = {}) {
 
 async function saveDataNow(syncToCloud = true, options = {}) {
   try {
+    if (isCloudOnlyModeEnabled() && !navigator.onLine) {
+      renderOfflineAccessCover();
+      return;
+    }
     menu = normalizeProductCatalog(menu || []);
     transactions = deduplicateTransactions(Array.isArray(transactions) ? transactions : []);
 
@@ -5316,7 +5396,7 @@ async function saveDataNow(syncToCloud = true, options = {}) {
     if (options.skipEnterpriseMirror !== true) {
       await mirrorEnterpriseRecordsToLocalStores();
     }
-    await persistImageCache();
+    if (!isCloudOnlyModeEnabled()) await persistImageCache();
     if (syncToCloud && navigator.onLine) {
       scheduleBackgroundSync({ immediate: true });
     }
@@ -5900,11 +5980,27 @@ async function updateOnlineStatus() {
 function renderOfflineAccessCover() {
   const cover = document.getElementById('offline-access-cover');
   if (!cover) return;
+  const cloudOnly = isCloudOnlyModeEnabled();
+  const title = document.getElementById('offline-access-title');
+  const copy = document.querySelector('.offline-access-copy');
+  const offlineButton = document.getElementById('offline-access-start');
+  const pinStage = document.getElementById('offline-admin-pin-stage');
+
+  if (cloudOnly) {
+    if (title) title.textContent = 'Internet connection required';
+    if (copy) copy.textContent = 'This shop is set to cloud-only mode. Business data is not available offline. Reconnect to the internet to continue.';
+    if (offlineButton) offlineButton.hidden = true;
+    if (pinStage) pinStage.hidden = true;
+    offlineAccessGranted = false;
+  } else {
+    if (title) title.textContent = 'Internet connection unavailable';
+    if (copy) copy.textContent = 'YoShop cannot reach the internet right now. Please wait for the connection to return, or ask an administrator to authorize offline use. This screen will close automatically when you are back online.';
+    if (offlineButton) offlineButton.hidden = false;
+  }
 
   if (navigator.onLine) {
     offlineAccessGranted = false;
     cover.hidden = true;
-    const pinStage = document.getElementById('offline-admin-pin-stage');
     const pinInput = document.getElementById('offline-admin-pin');
     const feedback = document.getElementById('offline-admin-pin-feedback');
     if (pinStage) pinStage.hidden = true;
@@ -5913,11 +6009,11 @@ function renderOfflineAccessCover() {
     return;
   }
 
-  cover.hidden = offlineAccessGranted;
+  cover.hidden = cloudOnly ? false : offlineAccessGranted;
 }
 
 function showOfflineAdminPinForm() {
-  if (navigator.onLine) {
+  if (navigator.onLine || isCloudOnlyModeEnabled()) {
     renderOfflineAccessCover();
     return;
   }
@@ -5941,7 +6037,7 @@ function waitForInternet() {
 }
 
 function authorizeOfflineAccess() {
-  if (navigator.onLine) {
+  if (navigator.onLine || isCloudOnlyModeEnabled()) {
     renderOfflineAccessCover();
     return;
   }
@@ -16291,6 +16387,86 @@ async function persistSettingsRecord(nextSettings, { logoUploadData = null, prev
   return { settingsSyncQueued, logoSyncQueued, warnings };
 }
 
+async function saveCloudOnlyMode(enabled) {
+  const requestedMode = enabled === true;
+  if (!isShopAdminRole() && !isMasterAdminUser()) {
+    await showAppAlert('Only a shop administrator can change the shop-wide data storage policy.');
+    loadSettings();
+    return false;
+  }
+  if (!currentUser || !dbFirestore || !navigator.onLine) {
+    await showAppAlert('Connect to the internet before changing the shop-wide cloud-only setting.');
+    loadSettings();
+    return false;
+  }
+
+  const currentMode = settings?.cloudOnlyMode === true;
+  if (requestedMode === currentMode) return true;
+
+  const targetUid = getEffectiveUid();
+  if (!targetUid) {
+    await showAppAlert('The shop account could not be identified. Reload and sign in again before changing this setting.');
+    loadSettings();
+    return false;
+  }
+
+  if (requestedMode) {
+    await saveData();
+    await flushLocalSyncQueue({ force: true });
+    const remainingQueue = await localRepository.getSyncQueue();
+    const unsyncedTransactions = Array.isArray(transactions) && transactions.some(transaction =>
+      transaction && (
+        transaction.synced === false ||
+        transaction.syncStatus === 'pending' ||
+        transaction.syncStatus === 'retry'
+      )
+    );
+    if (remainingQueue.length || unsyncedTransactions) {
+      await showAppAlert('Cloud-only mode was not enabled because some changes are still waiting to sync. Resolve the sync warning and try again.');
+      loadSettings();
+      return false;
+    }
+  }
+
+  const updatedSettings = touchSettingsRecord({ ...settings, cloudOnlyMode: requestedMode }, 'settings');
+  const cloudSettings = { ...updatedSettings };
+  if (String(cloudSettings.logo || '').startsWith('data:image/')) {
+    delete cloudSettings.logo;
+  }
+  try {
+    await setDoc(
+      doc(dbFirestore, 'users', targetUid, 'data', 'shop_profile'),
+      { settings: sanitizeForFirestore(cloudSettings) },
+      { merge: true }
+    );
+  } catch (error) {
+    console.error('[CLOUD_ONLY] Could not update the shop-wide data policy:', error);
+    await showAppAlert(`The cloud-only setting could not be saved: ${error.message || 'Cloud write failed.'}`);
+    loadSettings();
+    return false;
+  }
+
+  settings = updatedSettings;
+  try {
+    await applyCloudOnlyModeToCurrentDevice(requestedMode);
+    if (!requestedMode && repositoryService) {
+      await saveData(false);
+      await repositoryService.saveState('settings', updatedSettings, { enqueueSync: false });
+    }
+  } catch (error) {
+    console.error('[CLOUD_ONLY] Policy saved, but local cache handling failed:', error);
+    await showAppAlert(`The shop policy was saved in the cloud, but this device could not finish updating its local cache: ${error.message || 'Unknown error.'}`);
+    loadSettings();
+    return false;
+  }
+
+  loadSettings();
+  await showAppAlert(requestedMode
+    ? 'Cloud-only mode is enabled for this shop. The app now requires an internet connection. Pending sync data is retained temporarily until the cloud confirms it.'
+    : 'Cloud-only mode is disabled for this shop. Devices can use local cached data and offline access again.');
+  return true;
+}
+
 function settingsSaveResultMessage(result) {
   if (result.warnings.length) {
     return `Saved on this device. ${result.warnings.join(' ')}`;
@@ -16544,6 +16720,18 @@ async function saveBusinessTypeSettings() {
 }
 
 function loadSettings() {
+  const cloudOnlyToggle = document.getElementById('cloudOnlyModeToggle');
+  const cloudOnlyStatus = document.getElementById('cloudOnlyModeStatus');
+  if (cloudOnlyToggle) {
+    cloudOnlyToggle.checked = settings?.cloudOnlyMode === true;
+    cloudOnlyToggle.disabled = !isShopAdminRole() && !isMasterAdminUser();
+  }
+  if (cloudOnlyStatus) {
+    cloudOnlyStatus.textContent = settings?.cloudOnlyMode === true
+      ? 'Enabled shop-wide • internet required • pending sync is kept temporarily until confirmed'
+      : 'Disabled • this device may cache business data and use authorized offline access';
+  }
+
   if (currentUser) {
     const emailEl = document.getElementById('display-user-email');
     if (emailEl) emailEl.textContent = currentUser.email;
@@ -23775,6 +23963,7 @@ function setupRealTimeSync(uid) {
       (docSnap) => {
         if (docSnap.exists()) {
           const cloudData = docSnap.data();
+          const cloudOnlySnapshot = cloudData.settings?.cloudOnlyMode === true;
           const cloudHash = getCloudDataHash(cloudData);
 
           // Only update if changes come from the cloud (server)
@@ -23795,6 +23984,7 @@ function setupRealTimeSync(uid) {
               // Never let an empty/null cloud field overwrite non-empty local data.
               // This prevents backgrounding sync races from wiping local state.
               const safeArray = (cloudVal, localVal, fieldName = '') => {
+                if (cloudOnlySnapshot && Array.isArray(cloudVal)) return cloudVal;
                 if (Array.isArray(cloudVal) && ['purchaseHistory', 'wastageLossHistory', 'expenses'].includes(fieldName)) {
                   const deletedRecordIds = cloudData.authorizedRecordDeletes?.[fieldName] || [];
                   if (
@@ -23823,7 +24013,12 @@ function setupRealTimeSync(uid) {
                 menu: hydrateEnterpriseRecords('products', safeArray(getCloudMenuItems(cloudData), menu)),
                 // Picked shop items are device-local and must not appear on another device.
                 activeOrders,
-                settings: pickNewestSettingsRecord(settings, cloudData.settings, defaultSettings),
+                settings: {
+                  ...pickNewestSettingsRecord(settings, cloudData.settings, defaultSettings),
+                  ...(typeof cloudData.settings?.cloudOnlyMode === 'boolean'
+                    ? { cloudOnlyMode: cloudData.settings.cloudOnlyMode }
+                    : {})
+                },
                 staff: hydrateEnterpriseRecords('staff', safeArray(cloudData.staff, staff)),
                 dishCategories: safeArray(getCloudCategoryList(cloudData), dishCategories),
                 customers: hydrateEnterpriseRecords('customers', safeArray(cloudData.customers, customers)),
@@ -23838,7 +24033,7 @@ function setupRealTimeSync(uid) {
 
               // ANTI-DATA-LOSS GUARD: If cloud has significantly fewer menu items than
               // current memory, it may be a stale/corrupted write. Log and skip.
-              if (menu.length > 0 && pendingUpdate.menu.length === 0) {
+              if (!cloudOnlySnapshot && menu.length > 0 && pendingUpdate.menu.length === 0) {
                 console.warn('[SYNC] ⚠️ Cloud has 0 menu items but local has', menu.length, '- skipping menu update to prevent data loss');
                 pendingUpdate.menu = menu;
               }
@@ -23852,6 +24047,9 @@ function setupRealTimeSync(uid) {
                   return;
                 }
                 try {
+                  if (typeof updateData.settings?.cloudOnlyMode === 'boolean') {
+                    await applyCloudOnlyModeToCurrentDevice(updateData.settings.cloudOnlyMode);
+                  }
                   let localQueue = [];
                   if (localRepositoryReady && localRepository?.getSyncQueue) {
                     try {
@@ -23890,7 +24088,7 @@ function setupRealTimeSync(uid) {
                     }
                   } catch(e) { /* ignore logging errors */ }
                   // Merge remote menu with local pending/new items to avoid overwriting recent local adds
-                  if (Array.isArray(updateData.menu) && Array.isArray(menu)) {
+                  if (!isCloudOnlyModeEnabled() && Array.isArray(updateData.menu) && Array.isArray(menu)) {
                     const remoteById = new Map();
                     updateData.menu.forEach(r => {
                       try { remoteById.set(getEnterpriseRecordId(r), r); } catch (e) { }
@@ -23943,7 +24141,9 @@ function setupRealTimeSync(uid) {
                   settings = normalizeBusinessModeSettings(normalizeSettings(updateData.settings, defaultSettings));
                   staff = updateData.staff;
                   dishCategories = updateData.dishCategories;
-                  customers = mergeEnterpriseRecordsPreservingLocal(customers, updateData.customers, 'customers');
+                  customers = isCloudOnlyModeEnabled()
+                    ? updateData.customers
+                    : mergeEnterpriseRecordsPreservingLocal(customers, updateData.customers, 'customers');
                   reconcileCustomerTransactionReferences();
                   units = updateData.units;
                   expenses = updateData.expenses;
@@ -23964,8 +24164,11 @@ function setupRealTimeSync(uid) {
                   // Mark initial load as complete
                   isInitialLoadComplete = true;
 
-                  // Persist cloud data to local IndexedDB only (skip cloud push and mirror to avoid loops)
+                  // Cache cloud data locally unless cloud-only mode is active.
                   await saveData(false, { skipEnterpriseMirror: true });
+                  if (isCloudOnlyModeEnabled()) {
+                    await maybeClearCloudOnlyBusinessCache();
+                  }
 
                   // Force a complete refresh of the current view so changes show immediately
                   // CRITICAL FIX: Prevent image flashing in ALL categories by using surgical updates
@@ -24108,6 +24311,7 @@ async function loadLocalBusinessDataForUid(uid, options = {}) {
   ]);
 
   settings = normalizeBusinessModeSettings(normalizeSettings(localData[3], defaultSettings));
+  settings = { ...settings, cloudOnlyMode: isCloudOnlyModeEnabled() };
   menu = hydrateEnterpriseRecords('products', localData[0] || []);
   activeOrders = localData[1] || {};
   clearLocalShopCartAfterLoad();
@@ -24150,6 +24354,7 @@ async function loadLocalBusinessDataForUid(uid, options = {}) {
   }
 
   settings = normalizeBusinessModeSettings(normalizeSettings(settings, defaultSettings));
+  settings = { ...settings, cloudOnlyMode: isCloudOnlyModeEnabled() };
   applyTheme();
 
   if (options.refresh !== false) {
@@ -24247,6 +24452,7 @@ async function mainInit() {
 
     // Assign local settings immediately so login overlay can use them for branding
     settings = normalizeBusinessModeSettings(normalizeSettings(localData[3], defaultSettings));
+    settings = { ...settings, cloudOnlyMode: isCloudOnlyModeEnabled() };
     renderOfflineAccessCover();
     resetDashboardCartState();
 
@@ -24290,6 +24496,7 @@ async function mainInit() {
 
     // START UI IMMEDIATELY
     settings = normalizeBusinessModeSettings(normalizeSettings(settings, defaultSettings));
+    settings = { ...settings, cloudOnlyMode: isCloudOnlyModeEnabled() };
     applyTheme();
     handleSplashScreen();
     populateCurrencies();
@@ -28470,7 +28677,7 @@ Object.assign(window, {
   connectUSBPrinter, connectBluetoothPrinter, disconnectPrinter, testPrint,
   directPrint, renderTransactions, downloadBillAsPDF, deleteTransaction, handleChangePassword,
   reopenTransaction, downloadReportPDF, renderReport, populateReportFilters, saveSettings, addStaff, deleteStaff, editStaff, toggleStaffStatus,
-  saveBusinessDetailsSettings, discardBusinessDetailsChanges, saveBusinessTypeSettings, discardBusinessTypeChanges,
+  saveBusinessDetailsSettings, discardBusinessDetailsChanges, saveBusinessTypeSettings, discardBusinessTypeChanges, saveCloudOnlyMode,
   openStaffPermissionsModal, saveStaffPermissions,
   resetApp, addCategory, editCategory, deleteCategory, addUnit, deleteUnit,
   toggleAddCustomerForm, addCustomer, editCustomer, deleteCustomer, toggleTheme, exportReportToCSV,

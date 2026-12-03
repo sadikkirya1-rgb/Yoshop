@@ -108,7 +108,7 @@ function createMemoryDatabase(dbName) {
     },
     transaction(storeNames, mode) {
       const names = Array.isArray(storeNames) ? storeNames : [storeNames];
-      return {
+      const transaction = {
         objectStore(storeName) {
           const store = ensureStore(storeName);
           return {
@@ -139,11 +139,16 @@ function createMemoryDatabase(dbName) {
             },
             clear() {
               store.clear();
-              return dispatchMockRequest(createMockRequest(undefined), undefined);
+              const request = dispatchMockRequest(createMockRequest(undefined), undefined);
+              queueMicrotask(() => {
+                if (typeof transaction.oncomplete === 'function') transaction.oncomplete();
+              });
+              return request;
             }
           };
         }
       };
+      return transaction;
     },
     close() { }
   };
@@ -379,6 +384,7 @@ export function createBusinessRepository(options = {}) {
   let db = null;
   let dbPromise = null;
   let memoryDatabase = null;
+  let cloudOnlyMode = options.cloudOnlyMode === true;
 
   function resolveStoreName(entityType) {
     if (!entityType) return storeName;
@@ -464,15 +470,17 @@ export function createBusinessRepository(options = {}) {
     },
     getEntityStoreNames: () => [...DEFAULT_ENTITY_STORES],
     saveState: async (key, value) => {
+      if (cloudOnlyMode) return value;
       await writeValue(storeName, key, value);
       return value;
     },
-    loadState: async (key) => readValue(storeName, key),
+    loadState: async (key) => cloudOnlyMode ? null : readValue(storeName, key),
     saveSnapshot: async (snapshot) => {
+      if (cloudOnlyMode) return snapshot;
       await writeValue(storeName, 'business_snapshot', snapshot);
       return snapshot;
     },
-    loadSnapshot: async () => readValue(storeName, 'business_snapshot'),
+    loadSnapshot: async () => cloudOnlyMode ? null : readValue(storeName, 'business_snapshot'),
     saveEntity: async (entityType, entity, options = { enqueueSync: true }) => {
       const storeNameForEntity = resolveStoreName(entityType);
       const now = new Date().toISOString();
@@ -489,7 +497,9 @@ export function createBusinessRepository(options = {}) {
         syncStatus: entity?.syncStatus || 'pending'
       };
 
-      await writeEntityValue(storeNameForEntity, normalized);
+      if (!cloudOnlyMode) {
+        await writeEntityValue(storeNameForEntity, normalized);
+      }
       if (options.enqueueSync !== false) {
         await repository.enqueueSyncAction({
           entityType: storeNameForEntity,
@@ -505,6 +515,7 @@ export function createBusinessRepository(options = {}) {
     },
     getEntity: async (entityType, id) => {
       const storeNameForEntity = resolveStoreName(entityType);
+      if (cloudOnlyMode && storeNameForEntity !== queueStoreName && storeNameForEntity !== metadataStoreName) return null;
       const database = await open();
       return new Promise((resolve, reject) => {
         const transaction = database.transaction([storeNameForEntity], 'readonly');
@@ -516,6 +527,7 @@ export function createBusinessRepository(options = {}) {
     },
     listEntities: async (entityType, filter = {}) => {
       const storeNameForEntity = resolveStoreName(entityType);
+      if (cloudOnlyMode && storeNameForEntity !== queueStoreName && storeNameForEntity !== metadataStoreName) return [];
       const database = await open();
       return new Promise((resolve, reject) => {
         const transaction = database.transaction([storeNameForEntity], 'readonly');
@@ -547,6 +559,24 @@ export function createBusinessRepository(options = {}) {
         request.onsuccess = () => resolve(true);
         request.onerror = () => reject(request.error || new Error(`Failed to delete ${id}`));
       });
+    },
+    setCloudOnlyMode: (enabled) => {
+      cloudOnlyMode = enabled === true;
+    },
+    clearBusinessData: async () => {
+      const database = await open();
+      const stores = [...new Set([...DEFAULT_ENTITY_STORES, storeName])].filter(store =>
+        store !== queueStoreName && store !== metadataStoreName
+      );
+      for (const store of stores) {
+        await new Promise((resolve, reject) => {
+          const transaction = database.transaction([store], 'readwrite');
+          transaction.oncomplete = () => resolve();
+          transaction.onerror = () => reject(transaction.error || new Error(`Failed to clear ${store}`));
+          transaction.onabort = () => reject(transaction.error || new Error(`Failed to clear ${store}`));
+          transaction.objectStore(store).clear();
+        });
+      }
     },
     saveBusinessProfile: async (profile) => repository.saveEntity('businessProfile', { ...profile, id: profile?.id || 'default' }),
     loadBusinessProfile: async () => repository.getEntity('businessProfile', 'default'),
