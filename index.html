@@ -1923,15 +1923,18 @@
           </article>
           <article class="dashboard-health-card" data-dashboard-card-key="networkHealth">
             <div class="dashboard-health-heading">
-              <div><span class="dashboard-health-kicker">CONNECTION</span><h4>Network strength</h4><span id="networkHealthGrade" class="dashboard-health-grade">Measuring</span></div>
+              <div><span class="dashboard-health-kicker">CONNECTION</span><h4>Connection quality estimate</h4><span id="networkHealthGrade" class="dashboard-health-grade">Measuring</span></div>
               <span class="dashboard-health-icon" aria-hidden="true">⌁</span>
             </div>
             <div class="dashboard-health-content">
-              <div id="networkHealthMeter" class="dashboard-health-meter" role="img" aria-label="Network strength unavailable"><span id="networkHealthScore">N/A</span></div>
+              <div id="networkHealthMeter" class="dashboard-health-meter" role="img" aria-label="Connection quality estimate unavailable"><span id="networkHealthScore">N/A</span></div>
               <dl class="dashboard-health-details">
                 <div><dt>Status</dt><dd id="networkHealthStatus">Checking</dd></div>
                 <div><dt>Network type</dt><dd id="networkHealthType">Unavailable</dd></div>
-                <div><dt>Response time</dt><dd id="networkHealthLatency">Measuring</dd></div>
+                <div><dt>Download estimate</dt><dd id="networkHealthDownlink">Measuring</dd></div>
+                <div><dt>Upload rate</dt><dd id="networkHealthUplink">Not exposed by browser</dd></div>
+                <div><dt>YoShop endpoint RTT</dt><dd id="networkHealthLatency">Measuring</dd></div>
+                <div><dt>Last cloud sync</dt><dd id="networkHealthSync">Not measured</dd></div>
               </dl>
             </div>
           </article>

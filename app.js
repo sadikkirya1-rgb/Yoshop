@@ -24,6 +24,7 @@ import { getAuthErrorMessage, isDeletedAccountStatus } from './auth-utils.mjs';
 import { APP_STORAGE_KEYS_TO_CLEAR, getAppResetState, persistResetGuard, readResetGuard, clearResetGuard } from './reset-utils.mjs';
 import { groupCustomersByCompany, normalizeCompanyName } from './customer-company-utils.mjs';
 import { BUILT_IN_CUSTOMER_QUICK_MESSAGES, resolveCustomerQuickMessage } from './customer-message-utils.mjs';
+import { estimateNetworkQuality, getAdaptiveSyncConcurrency } from './network-utils.mjs';
 import { buildInvoiceListItems, mergeTransactionsPreservingDuplicates, deduplicateTransactions, getTransactionDuplicateKey, summarizeDebtInvoices, filterInvoiceRowsByStatus, filterInvoiceRowsBySalesBy, filterInvoiceRowsBySearch, calculateTotalExpenses, calculateTotalWastageLoss, calculatePurchaseAmount, summarizePurchaseImpact, calculateDashboardRevenueMetrics, calculateInvoicePaymentSummary, calculateDashboardPaymentMethodTotals, calculateInternalFundsAvailability, reverseLastInvoiceAdjustment, INVOICE_ROWS_PER_PAGE, paginateInvoiceItems, calculateInvoiceItemQuantityDeltas, retainTransactionsOutsideDateRange, getTransactionsForCustomer, calculateCustomerTotalPaid, reconcileCustomerTransactionReferences as reconcileCustomerTransactionRecords, isInvoiceVisibleToStaff, normalizeInvoiceHiddenStaffIds } from './invoice-utils.mjs';
 import { calculateWaterContainerBalances, calculateWaterDailyCloseTotals, calculateWaterSaleTotal, calculateWaterSalesReport, filterWaterStationRecordsByDate, getWaterMaintenanceStatus, getWaterStationInventoryItems, getWaterStationInvoiceDetails, mergeWaterStationRecords, summarizeWaterStation } from './water-station-utils.mjs';
 import { allocatePharmacyBatches, getPharmacyAvailableStock, getPharmacyPrescriptionErrors, receivePharmacyBatch, removePharmacyBatches, restorePharmacyBatchAllocations, sumPharmacyBatchStock } from './pharmacy-utils.mjs';
@@ -3034,6 +3035,8 @@ async function flushLocalSyncQueue(options = {}) {
   if (isSyncing) return [];
 
   isSyncing = true;
+  const syncStartedAt = performance.now();
+  updateDashboardHealthCards();
   renderSyncStatus({
     state: 'syncing',
     label: '',
@@ -3045,12 +3048,26 @@ async function flushLocalSyncQueue(options = {}) {
   let results = [];
   let flushError = null;
   try {
-    results = await repositoryService.flushSyncQueue(options);
+    const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    const concurrency = Number.isFinite(Number(options.concurrency))
+      ? Number(options.concurrency)
+      : getAdaptiveSyncConcurrency({
+        effectiveType: connection?.effectiveType,
+        downlink: connection?.downlink,
+        saveData: connection?.saveData
+      });
+    results = await repositoryService.flushSyncQueue({ ...options, concurrency });
   } catch (error) {
     flushError = error;
     console.error('[SYNC] Queue flush failed:', error);
   } finally {
     isSyncing = false;
+    dashboardLastCloudSyncDurationMs = performance.now() - syncStartedAt;
+    dashboardLastCloudSyncAt = Date.now();
+    dashboardLastCloudSyncProcessed = results.filter(result => result?.status === 'processed').length;
+    dashboardLastCloudSyncFailed = results.filter(result => result?.status === 'failed' || result?.error).length
+      + (flushError ? 1 : 0);
+    updateDashboardHealthCards();
   }
 
   try {
@@ -14797,6 +14814,10 @@ let monthlyRevenueChartInstance;
 let dashboardRefreshDurationMs = null;
 let dashboardNetworkLatencyMs = null;
 let dashboardNetworkProbeAt = 0;
+let dashboardLastCloudSyncDurationMs = null;
+let dashboardLastCloudSyncAt = null;
+let dashboardLastCloudSyncProcessed = null;
+let dashboardLastCloudSyncFailed = null;
 let dashboardTransactionCountUid = null;
 let dashboardTransactionCountAttemptedUid = null;
 let dashboardTransactionTotalCount = null;
@@ -15314,22 +15335,38 @@ function updateDashboardHealthCards() {
   const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
   const effectiveType = connection?.effectiveType;
   const online = navigator.onLine;
-  const latencyMs = Number.isFinite(dashboardNetworkLatencyMs)
-    ? dashboardNetworkLatencyMs
-    : Number.isFinite(connection?.rtt) && connection.rtt > 0 ? connection.rtt : null;
-  let networkScore = null;
-  if (!online) networkScore = 0;
-  else if (latencyMs !== null) networkScore = Math.max(0, 100 - Math.max(0, latencyMs - 50) / 15);
-  else if (effectiveType) networkScore = ({ 'slow-2g': 15, '2g': 35, '3g': 65, '4g': 90 })[effectiveType] ?? null;
-
-  setDashboardHealthMeter('networkHealthMeter', 'networkHealthScore', 'networkHealthGrade', networkScore, 'Network strength');
-  document.getElementById('networkHealthStatus').textContent = online ? 'Online' : 'Offline';
-  document.getElementById('networkHealthType').textContent = effectiveType
-    ? `${effectiveType}${Number.isFinite(connection?.downlink) ? ` · ${connection.downlink} Mbps` : ''}`
-    : 'Not reported';
-  document.getElementById('networkHealthLatency').textContent = latencyMs !== null
-    ? `${Math.round(latencyMs)} ms`
-    : online ? 'Measuring' : 'Unavailable';
+  const networkScore = estimateNetworkQuality({
+    online,
+    effectiveType,
+    downlink: connection?.downlink
+  });
+  setDashboardHealthMeter('networkHealthMeter', 'networkHealthScore', 'networkHealthGrade', networkScore, 'Connection quality estimate');
+  document.getElementById('networkHealthStatus').textContent = online ? 'Online (browser)' : 'Offline (browser)';
+  const networkType = [connection?.type, effectiveType].filter(Boolean).join(' · ');
+  document.getElementById('networkHealthType').textContent = networkType || 'Not exposed by browser';
+  const downlinkEl = document.getElementById('networkHealthDownlink');
+  if (downlinkEl) {
+    downlinkEl.textContent = Number.isFinite(connection?.downlink) && connection.downlink > 0
+      ? `~${connection.downlink} Mbps (browser estimate)`
+      : 'Not exposed by browser';
+  }
+  const uplinkEl = document.getElementById('networkHealthUplink');
+  if (uplinkEl) uplinkEl.textContent = 'Not exposed by browser';
+  document.getElementById('networkHealthLatency').textContent = Number.isFinite(dashboardNetworkLatencyMs)
+    ? `${Math.round(dashboardNetworkLatencyMs)} ms to YoShop endpoint`
+    : online ? 'Measuring YoShop endpoint' : 'Unavailable';
+  const syncEl = document.getElementById('networkHealthSync');
+  if (syncEl) {
+    if (isSyncing) {
+      syncEl.textContent = 'Syncing now';
+    } else if (Number.isFinite(dashboardLastCloudSyncAt)) {
+      const ageSeconds = Math.max(0, Math.round((Date.now() - dashboardLastCloudSyncAt) / 1000));
+      const syncResult = `${dashboardLastCloudSyncProcessed || 0} items · ${Math.round(dashboardLastCloudSyncDurationMs || 0)} ms`;
+      syncEl.textContent = `${syncResult} · ${ageSeconds}s ago${dashboardLastCloudSyncFailed ? ` · ${dashboardLastCloudSyncFailed} failed` : ''}`;
+    } else {
+      syncEl.textContent = 'No sync measured this session';
+    }
+  }
 
   const navigation = performance.getEntriesByType('navigation')[0];
   const pageLoadMs = navigation?.loadEventEnd > 0 ? navigation.loadEventEnd - navigation.startTime : null;
@@ -15382,7 +15419,11 @@ window.addEventListener('online', () => {
   }
 });
 window.addEventListener('offline', refreshDashboardNetworkHealth);
-navigator.connection?.addEventListener('change', refreshDashboardNetworkHealth);
+const dashboardNetworkConnection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+dashboardNetworkConnection?.addEventListener('change', () => {
+  refreshDashboardNetworkHealth();
+  if (navigator.onLine && currentUser) scheduleBackgroundSync({ immediate: true });
+});
 
 window.updateDashboard = updateDashboard;
 window.clearAllAdjustments = clearAllAdjustments;

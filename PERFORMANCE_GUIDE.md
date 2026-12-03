@@ -98,6 +98,22 @@ healthMetrics.firebaseCalls    // Total API calls
   printer/camera preferences remain local to avoid exposing credentials or
   overwriting another device's in-progress checkout.
 
+### Network diagnostics and adaptive sync
+
+- The dashboard's connection-quality percentage uses only the browser's
+  optional `effectiveType` and estimated downlink. High response time no longer
+  gets misreported as zero bandwidth; when the browser exposes no estimate, the
+  card shows `N/A`.
+- The app endpoint response time and the measured duration/items from the latest
+  cloud sync are shown separately from the browser's network estimate.
+- Browser APIs do not expose a reliable universal upload-speed measurement.
+  YoShop therefore shows upload rate as unavailable rather than generating a
+  misleading number. The displayed downlink is a browser estimate, not a
+  carrier signal reading or a dedicated speed-test result.
+- Sync queue concurrency adapts to reported network type, downlink estimate,
+  and data-saver mode. Offline writes remain queued and retry when connectivity
+  returns or the connection changes.
+
 ### 4. Query Optimization
 
 **Before:**
