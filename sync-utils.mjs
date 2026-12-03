@@ -30,6 +30,64 @@ export function buildTransactionSyncPayload(transaction = {}, defaults = {}) {
   });
 }
 
+const CLOUD_HASH_IGNORED_KEYS = new Set([
+  'updatedAt',
+  'lastUpdated',
+  'lastSyncedAt',
+  'lastSyncAt',
+  'createdAt',
+  'version',
+  'syncStatus',
+  'businessId',
+  'userId',
+  'staffId',
+  'deviceId',
+  'authorizedEmptyOverwrite'
+]);
+
+function normalizeCloudHashValue(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return value;
+  if (value instanceof Date) return value.toISOString();
+
+  if (Array.isArray(value)) {
+    return value.map(item => normalizeCloudHashValue(item));
+  }
+
+  if (typeof value === 'object') {
+    return Object.keys(value)
+      .filter(key => !CLOUD_HASH_IGNORED_KEYS.has(key))
+      .sort()
+      .reduce((acc, key) => {
+        acc[key] = normalizeCloudHashValue(value[key]);
+        return acc;
+      }, {});
+  }
+
+  return String(value);
+}
+
+export function buildCloudDataHash(data = {}, { menu, categories } = {}) {
+  if (!data) return '';
+
+  return JSON.stringify({
+    menu: normalizeCloudHashValue(menu ?? data.menu ?? []),
+    activeOrders: normalizeCloudHashValue(data.activeOrders || {}),
+    settings: normalizeCloudHashValue(data.settings || {}),
+    staff: normalizeCloudHashValue(Array.isArray(data.staff) ? data.staff : []),
+    customers: normalizeCloudHashValue(Array.isArray(data.customers) ? data.customers : []),
+    expenses: normalizeCloudHashValue(Array.isArray(data.expenses) ? data.expenses : []),
+    suppliers: normalizeCloudHashValue(Array.isArray(data.suppliers) ? data.suppliers : []),
+    purchaseHistory: normalizeCloudHashValue(Array.isArray(data.purchaseHistory) ? data.purchaseHistory : []),
+    wastageLossHistory: normalizeCloudHashValue(Array.isArray(data.wastageLossHistory) ? data.wastageLossHistory : []),
+    categories: normalizeCloudHashValue(categories ?? data.dishCategories ?? data.categories ?? []),
+    units: normalizeCloudHashValue(Array.isArray(data.units) ? data.units : []),
+    restockHistory: normalizeCloudHashValue(Array.isArray(data.restockHistory) ? data.restockHistory : []),
+    appAdminSettings: normalizeCloudHashValue(data.appAdminSettings || {}),
+    authorizedRecordDeletes: normalizeCloudHashValue(data.authorizedRecordDeletes || {})
+  });
+}
+
 export function normalizeInvoiceNumber(invoiceNumber) {
   if (!invoiceNumber || typeof invoiceNumber !== 'string') return invoiceNumber;
   const trimmed = invoiceNumber.trim();
@@ -91,6 +149,56 @@ export function shouldProtectEmptyOverwriteField(field, action = {}) {
   ]);
 
   return !allowList.has(field);
+}
+
+export function shouldApplyEmptyCloudSnapshot(field, localValue, authorizedEmptyOverwrite = {}, authorizedDeletedIds = []) {
+  const protectedFields = new Set([
+    'purchaseHistory',
+    'wastageLossHistory',
+    'expenses'
+  ]);
+
+  if (!protectedFields.has(field)) return true;
+  if (!Array.isArray(localValue) || localValue.length === 0) return true;
+  if (authorizedEmptyOverwrite?.[field] === true) return true;
+
+  const deletedIds = new Set((Array.isArray(authorizedDeletedIds) ? authorizedDeletedIds : []).map(String));
+  return localValue.every(record => {
+    const id = String(record?.recordId || record?.id || '');
+    return id && deletedIds.has(id);
+  });
+}
+
+export function mergeProtectedRecordArray(existingRecords = [], incomingRecords = [], authorizedDeletedIds = []) {
+  const deletedIds = new Set((Array.isArray(authorizedDeletedIds) ? authorizedDeletedIds : []).map(String));
+  const recordsById = new Map();
+  const recordsWithoutId = [];
+
+  const getId = record => String(record?.recordId || record?.id || '').trim();
+  const isIncomingNewer = (existing, incoming) => {
+    const existingTime = Date.parse(existing?.updatedAt || 0) || 0;
+    const incomingTime = Date.parse(incoming?.updatedAt || 0) || 0;
+    if (incomingTime !== existingTime) return incomingTime > existingTime;
+    return Number(incoming?.version || 0) > Number(existing?.version || 0);
+  };
+  const addRecord = (record, preferIncoming = false) => {
+    if (!record || typeof record !== 'object') return;
+    const id = getId(record);
+    if (!id) {
+      recordsWithoutId.push(record);
+      return;
+    }
+    if (deletedIds.has(id)) return;
+    const existing = recordsById.get(id);
+    if (!existing || (preferIncoming && isIncomingNewer(existing, record))) {
+      recordsById.set(id, record);
+    }
+  };
+
+  (Array.isArray(existingRecords) ? existingRecords : []).forEach(record => addRecord(record));
+  (Array.isArray(incomingRecords) ? incomingRecords : []).forEach(record => addRecord(record, true));
+
+  return [...recordsById.values(), ...recordsWithoutId];
 }
 
 export function getPendingArraySnapshot(queue = [], entityType = '', stateId = '') {

@@ -88,6 +88,9 @@ export function createRepositoryService(options = {}) {
           tenantScope,
           allowEmptyOverwriteFields: Array.isArray(options.allowEmptyOverwriteFields)
             ? options.allowEmptyOverwriteFields
+            : [],
+          authorizedDeleteRecordIds: Array.isArray(options.authorizedDeleteRecordIds)
+            ? options.authorizedDeleteRecordIds.map(String)
             : []
         };
 

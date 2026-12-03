@@ -4,7 +4,7 @@ import { getAnalytics } from "https://www.gstatic.com/firebasejs/12.13.0/firebas
 // TODO: Add SDKs for Firebase products that you want to use
 // https://firebase.google.com/docs/web/setup#available-libraries
 
-import { getFirestore, doc, setDoc, getDoc, updateDoc, onSnapshot, collection, collectionGroup, query, orderBy, documentId, limit, startAfter, getDocs, getCountFromServer, deleteDoc, deleteField, where, arrayUnion, Timestamp } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-firestore.js";
+import { getFirestore, doc, setDoc, getDoc, updateDoc, onSnapshot, collection, collectionGroup, query, orderBy, documentId, limit, startAfter, getDocs, getCountFromServer, deleteDoc, deleteField, where, arrayUnion, Timestamp, writeBatch, runTransaction } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-firestore.js";
 import { getStorage, ref, uploadString, getDownloadURL } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-storage.js";
 import { getAuth, signInWithPopup, signInWithRedirect, GoogleAuthProvider, onAuthStateChanged, signOut, createUserWithEmailAndPassword, signInWithEmailAndPassword, sendPasswordResetEmail, linkWithCredential, EmailAuthProvider, updatePassword, reauthenticateWithCredential, updateProfile } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-auth.js";
 import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-functions.js";
@@ -12,7 +12,7 @@ import { getMessaging, getToken, deleteToken, isSupported, onMessage } from "htt
 import { createBusinessRepository, createSyncEnvelope, mergeSnapshotData, createEntityId, calculatePendingSyncCount } from './offline-architecture.mjs';
 import { createAuditEvent, limitAuditTrail, pruneExpiredAuditEntries, acquireRecordLock, releaseRecordLock } from './audit-utils.mjs';
 import { getConfiguredAdminEntries as getConfiguredAdminEntriesFromUtils, getSubscriptionMeta, isAppAdminRestrictedIdentity, mapWithConcurrency } from './admin-utils.mjs';
-import { buildSettingsSyncPayload, buildTransactionSyncPayload, getSyncQueueCollectionPath, getSyncQueueDocumentPath, shouldProtectEmptyOverwriteField, getPendingArraySnapshot, summarizeSyncResults } from './sync-utils.mjs';
+import { buildSettingsSyncPayload, buildTransactionSyncPayload, buildCloudDataHash, getSyncQueueCollectionPath, getSyncQueueDocumentPath, shouldProtectEmptyOverwriteField, shouldApplyEmptyCloudSnapshot, mergeProtectedRecordArray, getPendingArraySnapshot, summarizeSyncResults } from './sync-utils.mjs';
 import { DEFAULT_LOYALTY_SETTINGS, getLoyaltySummary, calculateLoyaltyRedemption, reconcileLoyaltyTransaction, reconcileLoyaltyPayment } from './loyalty-utils.mjs';
 import { normalizeSettings, getThemePreference } from './theme-utils.mjs';
 import { createRepositoryService } from './repository-service.mjs';
@@ -1888,6 +1888,7 @@ async function clearCurrentShopFirestoreData(uid) {
     ['users', uid, 'staff'],
     ['users', uid, 'units'],
     ['users', uid, 'transactions'],
+    ['users', uid, 'transaction_changes'],
     ['users', uid, 'notifications'],
     ['users', uid, 'audit_log'],
     ['users', uid, 'inventory_history'],
@@ -2914,12 +2915,60 @@ async function syncCloudAction(action) {
       const safeCloudPayload = await protectCloudPayloadFromEmptyOverwrite(shopDocRef, cloudPayload, action);
       if (safeCloudPayload) {
         const syncTimestamp = new Date().toISOString();
-        await setDoc(shopDocRef, sanitizeForFirestore({
-          ...safeCloudPayload,
-          lastSyncAt: syncTimestamp,
-          lastSyncedAt: syncTimestamp,
-          lastUpdated: syncTimestamp
-        }), { merge: true });
+        const deletedRecordIds = Array.isArray(action.payload?.authorizedDeleteRecordIds)
+          ? action.payload.authorizedDeleteRecordIds.map(String)
+          : [];
+        const protectedArrayFields = ['purchaseHistory', 'wastageLossHistory', 'expenses'];
+        const includesProtectedArray = protectedArrayFields.some(field => Array.isArray(safeCloudPayload[field]));
+        const buildProfilePayload = (remoteData = {}) => {
+          const mergedCloudPayload = { ...safeCloudPayload };
+          protectedArrayFields.forEach(field => {
+            if (!Array.isArray(mergedCloudPayload[field])) return;
+            const existingDeletedIds = Array.isArray(remoteData.authorizedRecordDeletes?.[field])
+              ? remoteData.authorizedRecordDeletes[field].map(String)
+              : [];
+            mergedCloudPayload[field] = mergeProtectedRecordArray(
+              remoteData[field],
+              mergedCloudPayload[field],
+              [...existingDeletedIds, ...deletedRecordIds]
+            );
+          });
+          const allowedEmptyOverwriteFields = getAllowedEmptyOverwriteFields(action);
+          const emptyOverwriteAuthorization = {};
+          PROTECTED_EMPTY_OVERWRITE_FIELDS.forEach(field => {
+            if (!Array.isArray(mergedCloudPayload[field])) return;
+            if (mergedCloudPayload[field].length > 0) {
+              emptyOverwriteAuthorization[field] = false;
+            } else if (allowedEmptyOverwriteFields.has(field)) {
+              emptyOverwriteAuthorization[field] = true;
+            }
+          });
+          const deleteField = protectedArrayFields.find(field => Array.isArray(mergedCloudPayload[field]));
+          const authorizedRecordDeletes = deleteField && deletedRecordIds.length > 0
+            ? { [deleteField]: arrayUnion(...deletedRecordIds) }
+            : {};
+          return sanitizeForFirestore({
+            ...mergedCloudPayload,
+            ...(Object.keys(emptyOverwriteAuthorization).length > 0
+              ? { authorizedEmptyOverwrite: emptyOverwriteAuthorization }
+              : {}),
+            ...(Object.keys(authorizedRecordDeletes).length > 0
+              ? { authorizedRecordDeletes }
+              : {}),
+            lastSyncAt: syncTimestamp,
+            lastSyncedAt: syncTimestamp,
+            lastUpdated: syncTimestamp
+          });
+        };
+        if (includesProtectedArray) {
+          await runTransaction(dbFirestore, async transaction => {
+            const cloudSnapshot = await transaction.get(shopDocRef);
+            const remoteData = cloudSnapshot.exists() ? cloudSnapshot.data() || {} : {};
+            transaction.set(shopDocRef, buildProfilePayload(remoteData), { merge: true });
+          });
+        } else {
+          await setDoc(shopDocRef, buildProfilePayload(), { merge: true });
+        }
       }
       return;
     }
@@ -2929,15 +2978,29 @@ async function syncCloudAction(action) {
     const payload = action.payload || {};
     const txId = payload.id || action.id;
     if (payload.operation === 'delete' || action.operation === 'delete') {
-      await deleteDoc(doc(txRef, String(txId)));
+      if (!txId) throw new Error('Cannot delete a transaction without its record ID.');
+      const deletedAt = new Date().toISOString();
+      const batch = writeBatch(dbFirestore);
+      batch.set(doc(dbFirestore, 'users', currentUser.uid, 'transaction_changes', String(txId)), {
+        id: String(txId),
+        transactionId: String(txId),
+        operation: 'delete',
+        updatedAt: deletedAt,
+        userId: currentUser.uid
+      }, { merge: true });
+      batch.delete(doc(txRef, String(txId)));
+      await batch.commit();
       return;
     }
+    const syncedAt = new Date().toISOString();
     await setDoc(doc(txRef, txId), sanitizeForFirestore({
       ...payload,
+      updatedAt: syncedAt,
+      syncUpdatedAt: syncedAt,
       synced: true,
       syncStatus: 'synced',
-      lastSyncedAt: new Date().toISOString(),
-      lastSyncAt: new Date().toISOString()
+      lastSyncedAt: syncedAt,
+      lastSyncAt: syncedAt
     }), { merge: true });
 
     await markTransactionSyncedLocally(action);
@@ -13822,38 +13885,42 @@ async function deleteTransaction(index, permission = 'sales.delete') {
 
   const effectiveUid = getEffectiveUid();
   const transactionId = txToDelete?.id || txToDelete?.recordId || txToDelete?.date;
-  const deleteAction = effectiveUid && dbFirestore
-    ? enqueueLocalSyncAction({
+  const deletionActions = [];
+  const queuedTransactionIds = new Set();
+  const queueTransactionDeletion = id => {
+    const normalizedId = String(id || '').trim();
+    if (!normalizedId || queuedTransactionIds.has(normalizedId)) return;
+    queuedTransactionIds.add(normalizedId);
+    deletionActions.push(enqueueLocalSyncAction({
       entityType: 'sales',
       operation: 'delete',
-      payload: {
-        id: transactionId,
-        recordId: transactionId,
-        operation: 'delete'
-      },
+      payload: { id: normalizedId, recordId: normalizedId, operation: 'delete' },
       businessId: effectiveUid,
       userId: currentUser?.uid || effectiveUid,
       staffId: getCurrentStaffId(),
       updatedBy: currentUser?.uid || effectiveUid,
       deviceId: getCurrentDeviceId()
-    })
-    : Promise.resolve(null);
+    }));
+  };
 
-  await Promise.all([
-    deleteAction,
-    (async () => {
-      if (!effectiveUid || !dbFirestore || !txToDelete) return;
-      const txRef = collection(dbFirestore, "users", effectiveUid, "transactions");
-      const references = [];
-      if (transactionId) {
-        references.push(deleteDoc(doc(txRef, String(transactionId))));
+  if (effectiveUid && dbFirestore) {
+    queueTransactionDeletion(transactionId);
+    if (txToDelete?.date && txToDelete?.total !== undefined) {
+      try {
+        const txRef = collection(dbFirestore, 'users', effectiveUid, 'transactions');
+        const matchingTransactions = await getDocs(query(
+          txRef,
+          where('date', '==', txToDelete.date),
+          where('total', '==', txToDelete.total)
+        ));
+        matchingTransactions.docs.forEach(transactionDoc => queueTransactionDeletion(transactionDoc.id));
+      } catch (error) {
+        console.warn('[TX_DELETE] Could not find duplicate cloud records for deletion:', error);
       }
-      const q = query(txRef, where("date", "==", txToDelete.date), where("total", "==", txToDelete.total));
-      const snap = await getDocs(q);
-      references.push(...snap.docs.map(transactionDoc => deleteDoc(transactionDoc.ref)));
-      await Promise.all(references);
-    })()
-  ]).catch(error => {
+    }
+  }
+
+  await Promise.all(deletionActions).catch(error => {
     console.error("Cloud delete failed:", error);
     throw error;
   });
@@ -22055,6 +22122,38 @@ function renderPurchaseHistory() {
   if (!tbody) return;
 
   const rows = Array.isArray(purchaseHistory) ? purchaseHistory : [];
+  const expenseRows = Array.isArray(expenses) ? expenses : [];
+  const purchaseTotal = rows.reduce((sum, entry) => {
+    const amount = Number(entry?.purchaseAmount ?? entry?.amount ?? entry?.cost ?? entry?.totalCost ?? entry?.total ?? entry?.value ?? 0);
+    return sum + (Number.isFinite(amount) ? amount : 0);
+  }, 0);
+  const expenseTotal = calculateTotalExpenses(expenseRows);
+  const summary = document.getElementById('purchaseSummaryCards');
+  if (summary) {
+    summary.innerHTML = `
+      <div class="dashboard-card">
+        <span class="dashboard-card-icon" aria-hidden="true">📦</span>
+        <h4>Purchase &amp; expenditure</h4>
+        <p><span class="currency-symbol">${escapeHtml(getCurrencySymbol())}</span>${formatCurrency(purchaseTotal)}</p>
+      </div>
+      <div class="dashboard-card">
+        <span class="dashboard-card-icon" aria-hidden="true">🧮</span>
+        <h4>Other expenses</h4>
+        <p><span class="currency-symbol">${escapeHtml(getCurrencySymbol())}</span>${formatCurrency(expenseTotal)}</p>
+      </div>
+      <div class="dashboard-card">
+        <span class="dashboard-card-icon" aria-hidden="true">💰</span>
+        <h4>Combined outflow</h4>
+        <p><span class="currency-symbol">${escapeHtml(getCurrencySymbol())}</span>${formatCurrency(purchaseTotal + expenseTotal)}</p>
+      </div>
+      <div class="dashboard-card">
+        <span class="dashboard-card-icon" aria-hidden="true">🧾</span>
+        <h4>Saved records</h4>
+        <p>${rows.length + expenseRows.length}</p>
+      </div>
+    `;
+  }
+
   tbody.innerHTML = rows.map((entry, index) => {
     const amount = Number(entry.purchaseAmount ?? entry.amount ?? entry.cost ?? entry.totalCost ?? entry.total ?? entry.value ?? 0);
     const dateLabel = entry.date ? new Date(entry.date).toLocaleDateString() : '—';
@@ -22242,6 +22341,9 @@ async function savePurchaseEntry() {
 
   const entry = {
     id: `purchase-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    version: 1,
     date: dateValue,
     supplier: supplier || 'Personal Expense',
     item: displayItem,
@@ -22704,6 +22806,8 @@ async function savePurchaseEdit() {
   purchaseHistory[idx] = {
     ...purchaseHistory[idx],
     date: document.getElementById('editPurchaseDate')?.value || purchaseHistory[idx].date,
+    updatedAt: new Date().toISOString(),
+    version: Number(purchaseHistory[idx].version || 0) + 1,
     supplier: document.getElementById('editPurchaseSupplier')?.value?.trim() || purchaseHistory[idx].supplier,
     item: document.getElementById('editPurchaseItem')?.value?.trim() || purchaseHistory[idx].item,
     qty,
@@ -22747,7 +22851,10 @@ async function deletePurchaseEntry(id) {
 
   purchaseHistory = (Array.isArray(purchaseHistory) ? purchaseHistory : []).filter(e => e.id !== id);
   try {
-    await saveState('purchaseHistory', purchaseHistory);
+    await saveState('purchaseHistory', purchaseHistory, {
+      allowEmptyOverwriteFields: ['purchaseHistory'],
+      authorizedDeleteRecordIds: [id]
+    });
   } catch (error) {
     console.error('[PURCHASE] Could not persist purchase deletion:', error);
     await showAppAlert('The deletion could not be saved locally. The record remains pending on this device.', 'Delete Needs Attention');
@@ -23047,49 +23154,13 @@ let unsubscribeSync = null;
 let lastRemoteDataHash = '';
 let cloudSyncChannel = null;
 const cloudSyncChannelName = 'yoshop-cloud-sync';
-const cloudHashIgnoredKeys = new Set(['updatedAt', 'lastUpdated', 'lastSyncedAt', 'lastSyncAt', 'createdAt', 'date', 'timestamp', 'version', 'syncStatus', 'businessId', 'userId', 'staffId', 'deviceId']);
-
-function normalizeCloudHashValue(value) {
-  if (value === null || value === undefined) return null;
-  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return value;
-  if (value instanceof Date) return value.toISOString();
-
-  if (Array.isArray(value)) {
-    return value.map(item => normalizeCloudHashValue(item));
-  }
-
-  if (typeof value === 'object') {
-    return Object.keys(value)
-      .filter(key => !cloudHashIgnoredKeys.has(key))
-      .sort()
-      .reduce((acc, key) => {
-        acc[key] = normalizeCloudHashValue(value[key]);
-        return acc;
-      }, {});
-  }
-
-  return String(value);
-}
 
 function getCloudDataHash(data) {
   if (!data) return '';
-
-  const normalizedPayload = {
-    menu: normalizeCloudHashValue(getCloudMenuItems(data)),
-    activeOrders: normalizeCloudHashValue(data.activeOrders || {}),
-    settings: normalizeCloudHashValue(data.settings || {}),
-    staff: normalizeCloudHashValue(Array.isArray(data.staff) ? data.staff : []),
-    customers: normalizeCloudHashValue(Array.isArray(data.customers) ? data.customers : []),
-    suppliers: normalizeCloudHashValue(Array.isArray(data.suppliers) ? data.suppliers : []),
-    purchaseHistory: normalizeCloudHashValue(Array.isArray(data.purchaseHistory) ? data.purchaseHistory : []),
-    wastageLossHistory: normalizeCloudHashValue(Array.isArray(data.wastageLossHistory) ? data.wastageLossHistory : []),
-    categories: normalizeCloudHashValue(getCloudCategoryList(data)),
-    units: normalizeCloudHashValue(Array.isArray(data.units) ? data.units : []),
-    restockHistory: normalizeCloudHashValue(Array.isArray(data.restockHistory) ? data.restockHistory : []),
-    appAdminSettings: normalizeCloudHashValue(data.appAdminSettings || {})
-  };
-
-  return JSON.stringify(normalizedPayload);
+  return buildCloudDataHash(data, {
+    menu: getCloudMenuItems(data),
+    categories: getCloudCategoryList(data)
+  });
 }
 
 function notifyOtherTabsAboutCloudChange(targetUid) {
@@ -23373,13 +23444,60 @@ async function hydrateProductsInPages(uid, generation) {
   }
 }
 
+async function applyLiveProductSnapshot(snapshot, generation) {
+  if (generation !== productSyncGeneration) return;
+
+  const updates = [];
+  const removedIds = new Set();
+  snapshot.docChanges().forEach(change => {
+    if (change.doc.metadata.hasPendingWrites) return;
+    if (change.type === 'removed') {
+      removedIds.add(change.doc.id);
+      return;
+    }
+
+    const data = change.doc.data();
+    updates.push(normalizeCloudProductRecord(data, change.doc.id, data.updatedAt));
+  });
+
+  if (updates.length === 0 && removedIds.size === 0) return;
+
+  menu = mergeRemoteProducts(menu, updates);
+  if (removedIds.size > 0) {
+    menu = menu.filter(product => !removedIds.has(String(getEnterpriseRecordId(product))));
+  }
+  renderMenu();
+  renderDishesTable();
+  renderStockListTable();
+  renderInventoryReport();
+  populateCategoryFilter();
+  updateDashboard();
+  await saveState('menu', menu, {enqueueSync: false});
+}
+
 function setupPagedProductSync(uid) {
   const generation = ++productSyncGeneration;
-  const sessionStart = Timestamp.fromDate(new Date());
+  const sessionStart = new Date();
+  const productsRef = collection(dbFirestore, 'users', uid, 'products');
+  const liveProductsQuery = query(
+    productsRef,
+    where('updatedAt', '>=', sessionStart.toISOString()),
+    orderBy('updatedAt', 'asc'),
+    orderBy(documentId(), 'asc')
+  );
+  const unsubscribeLiveProducts = onSnapshot(liveProductsQuery, snapshot => {
+    applyLiveProductSnapshot(snapshot, generation).catch(error => {
+      console.warn('[SYNC] Live product update processing failed:', error);
+    });
+  }, error => {
+    console.warn('[SYNC] Live product listener failed:', error);
+  });
+
+  const sessionTimestamp = Timestamp.fromDate(sessionStart);
   const changesRef = collection(dbFirestore, 'users', uid, 'product_changes');
   const listenerQuery = query(
     changesRef,
-    where('changedAt', '>=', sessionStart),
+    where('changedAt', '>=', sessionTimestamp),
     orderBy('changedAt', 'desc'),
     orderBy(documentId(), 'desc'),
     limit(PRODUCT_CLOUD_PAGE_SIZE)
@@ -23412,6 +23530,7 @@ function setupPagedProductSync(uid) {
 
   return () => {
     if (productSyncGeneration === generation) productSyncGeneration++;
+    unsubscribeLiveProducts();
     unsubscribe();
   };
 }
@@ -23635,12 +23754,23 @@ function setupRealTimeSync(uid) {
               // Never let an empty/null cloud field overwrite non-empty local data.
               // This prevents backgrounding sync races from wiping local state.
               const safeArray = (cloudVal, localVal, fieldName = '') => {
+                if (Array.isArray(cloudVal) && ['purchaseHistory', 'wastageLossHistory', 'expenses'].includes(fieldName)) {
+                  const deletedRecordIds = cloudData.authorizedRecordDeletes?.[fieldName] || [];
+                  if (
+                    cloudVal.length === 0 &&
+                    !shouldApplyEmptyCloudSnapshot(
+                      fieldName,
+                      localVal,
+                      cloudData.authorizedEmptyOverwrite,
+                      deletedRecordIds
+                    )
+                  ) return localVal;
+                  if (cloudVal.length === 0 && cloudData.authorizedEmptyOverwrite?.[fieldName] === true) {
+                    return cloudVal;
+                  }
+                  return mergeProtectedRecordArray(cloudVal, localVal, deletedRecordIds);
+                }
                 if (Array.isArray(cloudVal) && cloudVal.length > 0) return cloudVal;
-                if (
-                  Array.isArray(cloudVal) &&
-                  cloudVal.length === 0 &&
-                  ['purchaseHistory', 'wastageLossHistory', 'expenses'].includes(fieldName)
-                ) return cloudVal;
                 if (Array.isArray(cloudVal) && cloudVal.length === 0 && Array.isArray(localVal) && localVal.length === 0) return cloudVal;
                 return Array.isArray(localVal) && localVal.length > 0 ? localVal : (cloudVal || localVal || []);
               };
@@ -23657,7 +23787,7 @@ function setupRealTimeSync(uid) {
                 dishCategories: safeArray(getCloudCategoryList(cloudData), dishCategories),
                 customers: hydrateEnterpriseRecords('customers', safeArray(cloudData.customers, customers)),
                 units: hydrateEnterpriseRecords('units', safeArray(cloudData.units, units)),
-                expenses: safeArray(cloudData.expenses, expenses),
+                expenses: safeArray(cloudData.expenses, expenses, 'expenses'),
                 suppliers: hydrateEnterpriseRecords('suppliers', safeArray(cloudData.suppliers, supplierList)),
                 purchaseHistory: hydrateEnterpriseRecords('purchaseOrders', safeArray(cloudData.purchaseHistory, purchaseHistory, 'purchaseHistory')),
                 wastageLossHistory: hydrateEnterpriseRecords('expenses', safeArray(cloudData.wastageLossHistory, wastageLossHistory, 'wastageLossHistory')),
@@ -23822,6 +23952,7 @@ function setupRealTimeSync(uid) {
                     list.innerHTML = '<option value="Admin">' + (Array.isArray(staff) ? staff : []).filter(s => s && s.isActive !== false).map(s => `<option value="${s.name || ''}">`).join('');
                   }
 
+                  lastRemoteDataHash = cloudHash;
                   pendingUpdate = null;
                 } catch (error) {
                   captureError('SYNC_UPDATE', error, { uid });
@@ -26542,6 +26673,8 @@ function showSaleSuccessCelebration(transaction, changeDue = 0) {
 const notifiedTransactions = new Set();
 const appLoadedTime = Date.now();
 let unsubscribeTransactionsSync = null;
+let transactionSyncGeneration = 0;
+let transactionDeleteCursorSaveQueue = Promise.resolve();
 
 function triggerPushNotification(title, body) {
   if (Notification.permission === 'granted') {
@@ -26609,9 +26742,76 @@ function clearTransactionIndexRetry() {
   transactionIndexRetryUid = null;
 }
 
+function compareTransactionDeleteCursors(left, right) {
+  const timeDifference = String(left?.updatedAt || '').localeCompare(String(right?.updatedAt || ''));
+  return timeDifference || String(left?.id || '').localeCompare(String(right?.id || ''));
+}
+
+function saveTransactionDeleteCursor(uid, cursor, generation) {
+  if (!localRepository || typeof localRepository.getMetadata !== 'function'
+    || typeof localRepository.setMetadata !== 'function') return Promise.resolve();
+
+  const repository = localRepository;
+  const key = `transactionDeleteCursor:${uid}`;
+  const saveOperation = transactionDeleteCursorSaveQueue.then(async () => {
+    if (generation !== transactionSyncGeneration || repository !== localRepository) return;
+    const existing = await repository.getMetadata(key);
+    if (existing && compareTransactionDeleteCursors(cursor, existing) <= 0) return;
+    await repository.setMetadata(key, cursor);
+  });
+  transactionDeleteCursorSaveQueue = saveOperation.catch(() => {});
+  return saveOperation;
+}
+
+async function applyTransactionDeletionRecords(records, generation) {
+  if (generation !== transactionSyncGeneration) return;
+  const deletedIds = new Set((Array.isArray(records) ? records : [])
+    .filter(record => record?.operation === 'delete')
+    .map(record => String(record.transactionId || record.id || '').trim())
+    .filter(Boolean));
+  if (deletedIds.size === 0) return;
+
+  const remaining = transactions.filter(transaction =>
+    !deletedIds.has(String(transaction.id || '')) &&
+    !deletedIds.has(String(transaction.recordId || ''))
+  );
+  if (remaining.length === transactions.length) return;
+
+  transactions = remaining;
+  await saveState('transactions', transactions, { enqueueSync: false });
+  renderTransactions();
+  updateDashboard();
+}
+
+async function syncTransactionDeletionHistory(uid, generation) {
+  if (!localRepository || typeof localRepository.getMetadata !== 'function') return;
+  const repository = localRepository;
+  const key = `transactionDeleteCursor:${uid}`;
+  let cursor = await repository.getMetadata(key);
+  const changesRef = collection(dbFirestore, 'users', uid, 'transaction_changes');
+
+  while (generation === transactionSyncGeneration && repository === localRepository) {
+    const constraints = [
+      orderBy('updatedAt', 'asc'),
+      orderBy(documentId(), 'asc'),
+      ...(cursor ? [startAfter(cursor.updatedAt, cursor.id)] : []),
+      limit(TRANSACTION_CLOUD_PAGE_SIZE)
+    ];
+    const page = await getDocs(query(changesRef, ...constraints));
+    if (generation !== transactionSyncGeneration || repository !== localRepository || page.empty) return;
+
+    await applyTransactionDeletionRecords(page.docs.map(document => document.data()), generation);
+    const lastDocument = page.docs[page.docs.length - 1];
+    cursor = { updatedAt: lastDocument.data().updatedAt, id: lastDocument.id };
+    await saveTransactionDeleteCursor(uid, cursor, generation);
+    if (page.size < TRANSACTION_CLOUD_PAGE_SIZE) return;
+  }
+}
+
 function setupRealTimeTransactionsSync(uid) {
   if (!dbFirestore) return;
   if (unsubscribeTransactionsSync) unsubscribeTransactionsSync();
+  const generation = ++transactionSyncGeneration;
 
   try {
     console.log('🟢 [SYNC] Setting up real-time listener for transaction notifications...');
@@ -26622,10 +26822,10 @@ function setupRealTimeTransactionsSync(uid) {
       console.warn('[SYNC] Initial transaction cloud load failed:', e);
     });
 
-    // Then set up listener for new transactions only (for notifications and real-time updates)
+    // Keep the small newest-page listener for sale notifications and legacy writes.
     const q = query(txRef, orderBy("date", "desc"), limit(10));
 
-    unsubscribeTransactionsSync = onSnapshot(
+    const unsubscribeRecentTransactions = onSnapshot(
       q,
       { includeMetadataChanges: true },
       async (snap) => {
@@ -26635,8 +26835,9 @@ function setupRealTimeTransactionsSync(uid) {
             console.warn('[TX_LOAD] Failed to restore date ordering after index became ready:', error);
           });
         }
-        let hasNewChanges = false;
+        let needsLegacyRefresh = false;
         snap.docChanges().forEach((change) => {
+          if (!change.doc.data()?.syncUpdatedAt) needsLegacyRefresh = true;
           if (change.type === "added") {
             const tx = change.doc.data();
             if (tx.date && !notifiedTransactions.has(tx.date)) {
@@ -26648,14 +26849,13 @@ function setupRealTimeTransactionsSync(uid) {
               if (isRecent) {
                 const isFromOtherDevice = !change.doc.metadata.hasPendingWrites;
                 notifyTransaction(tx, isFromOtherDevice);
-                hasNewChanges = true;
               }
             }
           }
         });
 
-        if (hasNewChanges) {
-          // Load and update state - loads recent transactions to keep dashboard current
+        if (needsLegacyRefresh) {
+          // Keep compatibility with clients that have not written syncUpdatedAt yet.
           await loadTransactionsFromCloud(uid);
           renderTransactions();
           updateDashboard();
@@ -26669,6 +26869,94 @@ function setupRealTimeTransactionsSync(uid) {
         }
       }
     );
+
+    const transactionSyncStartedAt = new Date().toISOString();
+    const transactionChangesQuery = query(
+      txRef,
+      where('syncUpdatedAt', '>=', transactionSyncStartedAt),
+      orderBy('syncUpdatedAt', 'asc'),
+      orderBy(documentId(), 'asc')
+    );
+    const unsubscribeTransactionChanges = onSnapshot(
+      transactionChangesQuery,
+      { includeMetadataChanges: true },
+      snapshot => {
+        if (getEffectiveUid() !== uid) return;
+        const changedTransactions = [];
+        const removedKeys = new Set();
+        snapshot.docChanges().forEach(change => {
+          if (change.doc.metadata.hasPendingWrites) return;
+          const transaction = change.doc.data();
+          const record = {
+            ...transaction,
+            id: transaction.id || change.doc.id,
+            recordId: transaction.recordId || transaction.id || change.doc.id,
+            synced: true,
+            syncStatus: 'synced'
+          };
+          if (change.type === 'removed') {
+            const duplicateKey = getTransactionDuplicateKey(record);
+            if (duplicateKey) removedKeys.add(duplicateKey);
+            removedKeys.add(String(change.doc.id));
+            removedKeys.add(String(record.id));
+          } else {
+            changedTransactions.push(record);
+          }
+        });
+
+        if (changedTransactions.length === 0 && removedKeys.size === 0) return;
+
+        transactions = transactions.filter(transaction =>
+          !removedKeys.has(String(transaction.id || '')) &&
+          !removedKeys.has(String(transaction.recordId || '')) &&
+          !removedKeys.has(getTransactionDuplicateKey(transaction))
+        );
+        transactions = mergeTransactionsPreservingDuplicates(transactions, changedTransactions);
+        saveState('transactions', transactions, { enqueueSync: false }).then(() => {
+          renderTransactions();
+          updateDashboard();
+        }).catch(error => {
+          console.warn('[SYNC] Could not persist live transaction changes locally:', error);
+        });
+      },
+      error => {
+        captureError('TX_CHANGE_LISTENER', error, { uid });
+        console.warn('[SYNC] Transaction change listener error:', error.code, error.message);
+      }
+    );
+
+    const transactionDeletionQuery = query(
+      collection(dbFirestore, 'users', uid, 'transaction_changes'),
+      where('updatedAt', '>=', transactionSyncStartedAt),
+      orderBy('updatedAt', 'asc'),
+      orderBy(documentId(), 'asc')
+    );
+    const unsubscribeTransactionDeletes = onSnapshot(
+      transactionDeletionQuery,
+      { includeMetadataChanges: true },
+      snapshot => {
+        if (getEffectiveUid() !== uid) return;
+        const deletionRecords = snapshot.docChanges()
+          .filter(change => !change.doc.metadata.hasPendingWrites)
+          .map(change => change.doc.data());
+        applyTransactionDeletionRecords(deletionRecords, generation).catch(error => {
+          console.warn('[SYNC] Could not apply live transaction deletions:', error);
+        });
+      },
+      error => {
+        captureError('TX_DELETE_LISTENER', error, { uid });
+        console.warn('[SYNC] Transaction deletion listener error:', error.code, error.message);
+      }
+    );
+    syncTransactionDeletionHistory(uid, generation).catch(error => {
+      console.warn('[SYNC] Transaction deletion catch-up failed:', error);
+    });
+
+    unsubscribeTransactionsSync = () => {
+      unsubscribeRecentTransactions();
+      unsubscribeTransactionChanges();
+      unsubscribeTransactionDeletes();
+    };
   } catch (error) {
     captureError('TX_SYNC_SETUP', error, { uid });
     console.error('[SYNC] Transaction sync setup failed:', error);

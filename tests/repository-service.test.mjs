@@ -203,3 +203,22 @@ test('createRepositoryService excludes local-only cart and UI state from cloud s
   assert.equal(activeOrdersEntity.__options.enqueueSync, false);
   assert.equal(settingsEntity.__options.enqueueSync, true);
 });
+
+test('createRepositoryService keeps authorized purchase deletion metadata in the queued business snapshot', async () => {
+  const fakeRepository = createFakeRepository();
+  const service = createRepositoryService({
+    repository: fakeRepository,
+    userId: 'user-1',
+    deviceId: 'device-1'
+  });
+
+  await service.saveState('purchaseHistory', [], {
+    allowEmptyOverwriteFields: ['purchaseHistory'],
+    authorizedDeleteRecordIds: ['purchase-1']
+  });
+  const purchaseSnapshot = await fakeRepository.getEntity('purchaseOrders', 'purchaseHistory');
+
+  assert.deepEqual(purchaseSnapshot.value, []);
+  assert.deepEqual(purchaseSnapshot.allowEmptyOverwriteFields, ['purchaseHistory']);
+  assert.deepEqual(purchaseSnapshot.authorizedDeleteRecordIds, ['purchase-1']);
+});

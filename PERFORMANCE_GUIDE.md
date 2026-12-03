@@ -68,11 +68,35 @@ healthMetrics.firebaseCalls    // Total API calls
 - Batches rapid sync updates into single event
 - Prevents UI thrashing from frequent updates
 - Coalesces multiple changes into one refresh
+- Product edits are observed directly from Firestore while active; the product
+  change feed remains available for catch-up and recovery.
+- Transaction additions, edits, and removals refresh the current transaction
+  list and dashboard.
 
 **Impact:**
 - Reduced CPU usage: 40%
 - Smoother animation performance
 - Less flickering UI elements
+- Online product changes appear without waiting for the Cloud Function change-feed
+  trigger. Offline devices receive them after reconnecting.
+
+### Cross-device data scope
+
+- Durable shop records (products, inventory, customers, suppliers, staff, sales,
+  purchases, expenses, settings, and saved work orders) are cloud-shared between
+  authorized devices for the same shop.
+- Purchases and expenses refresh from the shop-profile Firestore snapshot. Empty
+  cloud snapshots cannot clear non-empty local purchase/expense history unless
+  the sync write explicitly carries an authorized clear from the delete workflow.
+  Full-list writes merge by record ID, and only explicit delete actions propagate
+  record removals to other devices.
+- Purchase deletion requires the `purchases.delete` permission and a confirmation;
+  ordinary sync refreshes do not issue delete actions.
+- IndexedDB remains an offline cache and retry queue; it is not the authority for
+  successfully synced records.
+- Unsaved checkout carts, sign-in state, open tabs, filters, and device-specific
+  printer/camera preferences remain local to avoid exposing credentials or
+  overwriting another device's in-progress checkout.
 
 ### 4. Query Optimization
 

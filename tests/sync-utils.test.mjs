@@ -1,6 +1,44 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSettingsSyncPayload, buildTransactionSyncPayload, buildInvoiceNumber, normalizeInvoiceNumber, parseInvoiceSequence, getSyncQueueCollectionPath, getSyncQueueDocumentPath, shouldProtectEmptyOverwriteField, getPendingArraySnapshot, summarizeSyncResults } from '../sync-utils.mjs';
+import { buildCloudDataHash, buildSettingsSyncPayload, buildTransactionSyncPayload, buildInvoiceNumber, normalizeInvoiceNumber, parseInvoiceSequence, getSyncQueueCollectionPath, getSyncQueueDocumentPath, shouldProtectEmptyOverwriteField, shouldApplyEmptyCloudSnapshot, mergeProtectedRecordArray, getPendingArraySnapshot, summarizeSyncResults } from '../sync-utils.mjs';
+
+test('cloud profile hash detects expense value and date changes', () => {
+  const expense = { id: 'expense-1', amount: 25, date: '2026-12-01' };
+  const initialHash = buildCloudDataHash({ expenses: [expense] });
+
+  assert.notEqual(
+    buildCloudDataHash({ expenses: [{ ...expense, amount: 30 }] }),
+    initialHash
+  );
+  assert.notEqual(
+    buildCloudDataHash({ expenses: [{ ...expense, date: '2026-12-02' }] }),
+    initialHash
+  );
+  assert.equal(
+    buildCloudDataHash({
+      expenses: [{
+        ...expense,
+        updatedAt: '2026-12-03T08:00:00.000Z',
+        syncStatus: 'synced'
+      }]
+    }),
+    initialHash
+  );
+  assert.equal(
+    buildCloudDataHash({
+      expenses: [expense],
+      authorizedEmptyOverwrite: { expenses: true }
+    }),
+    initialHash
+  );
+  assert.notEqual(
+    buildCloudDataHash({
+      expenses: [expense],
+      authorizedRecordDeletes: { expenses: ['expense-removed'] }
+    }),
+    initialHash
+  );
+});
 
 test('getPendingArraySnapshot preserves the latest queued full-array state including intentional deletes', () => {
   const queue = [
@@ -65,6 +103,36 @@ test('empty purchase and expense snapshots are protected unless an intentional c
   }
   assert.equal(shouldProtectEmptyOverwriteField('menu', {}), true);
   assert.equal(shouldProtectEmptyOverwriteField('customers', { payload: { allowEmptyOverwriteFields: ['customers'] } }), false);
+});
+
+test('empty cloud purchase and expense snapshots need explicit authorization before clearing local records', () => {
+  for (const field of ['purchaseHistory', 'wastageLossHistory', 'expenses']) {
+    assert.equal(shouldApplyEmptyCloudSnapshot(field, [{ id: 'keep-me' }]), false);
+    assert.equal(shouldApplyEmptyCloudSnapshot(field, [{ id: 'keep-me' }], { [field]: true }), true);
+    assert.equal(shouldApplyEmptyCloudSnapshot(field, [{ id: 'keep-me' }], {}, ['keep-me']), true);
+    assert.equal(shouldApplyEmptyCloudSnapshot(field, []), true);
+  }
+  assert.equal(shouldApplyEmptyCloudSnapshot('customers', [{ id: 'customer-1' }]), true);
+});
+
+test('protected purchase and expense merges retain unlisted records and apply only authorized deletes', () => {
+  const existing = [
+    { id: 'purchase-1', amount: 10, updatedAt: '2026-01-01T00:00:00.000Z' },
+    { id: 'purchase-2', amount: 20, updatedAt: '2026-01-01T00:00:00.000Z' }
+  ];
+  const incoming = [
+    { id: 'purchase-1', amount: 15, updatedAt: '2026-01-02T00:00:00.000Z' },
+    { id: 'purchase-3', amount: 30, updatedAt: '2026-01-03T00:00:00.000Z' }
+  ];
+
+  assert.deepEqual(
+    mergeProtectedRecordArray(existing, incoming),
+    [incoming[0], existing[1], incoming[1]]
+  );
+  assert.deepEqual(
+    mergeProtectedRecordArray(existing, incoming, ['purchase-2']),
+    [incoming[0], incoming[1]]
+  );
 });
 
 test('summarizeSyncResults counts pending actions with errors as failed syncs', () => {

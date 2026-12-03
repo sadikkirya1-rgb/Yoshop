@@ -1,4 +1,4 @@
-const CACHE_NAME = 'yoshop-v138';
+const CACHE_NAME = 'yoshop-v140';
 const isGitHubPreview = self.location.hostname.endsWith('.github.dev');
 
 const APP_SHELL_URLS = [
