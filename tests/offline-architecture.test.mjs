@@ -15,50 +15,64 @@ test('markSyncActionFailed stores the next retry time instead of retrying immedi
   await repository.initialize();
   const action = await repository.enqueueSyncAction({ entityType: 'customers', payload: { id: 'retry-customer' } });
 
-  await repository.markSyncActionFailed(action.id, 'network unavailable');
+  const error = Object.assign(new Error('network unavailable'), { code: 'unavailable' });
+  await repository.markSyncActionFailed(action.id, error);
 
   const [failedAction] = await repository.getSyncQueue();
   const retryDelay = new Date(failedAction.nextRetryAt).getTime() - new Date(failedAction.lastAttemptAt).getTime();
   assert.equal(failedAction.syncStatus, 'retry');
   assert.equal(failedAction.retryCount, 1);
+  assert.equal(failedAction.lastError, 'network unavailable');
+  assert.equal(failedAction.lastErrorCode, 'unavailable');
   assert.equal(retryDelay, getSyncRetryDelayMs(1));
 });
 
-test('cloud-only mode clears cached records but preserves pending cloud sync actions', async () => {
+test('permanent sync failures require a manual retry', async () => {
+  const repository = createBusinessRepository({ userId: 'denied-user', dbName: 'sync-permission-test' });
+  await repository.initialize();
+  const action = await repository.enqueueSyncAction({ entityType: 'customers', payload: { id: 'denied-customer' } });
+
+  await repository.markSyncActionFailed(
+    action.id,
+    Object.assign(new Error('Permission denied'), { code: 'permission-denied' })
+  );
+
+  const [failedAction] = await repository.getSyncQueue();
+  assert.equal(failedAction.syncStatus, 'failed');
+  assert.equal(failedAction.manualRetryRequired, true);
+  assert.equal(failedAction.nextRetryAt, null);
+});
+
+test('repository always retains local business records alongside pending cloud sync actions', async () => {
   const repository = createBusinessRepository({
-    userId: 'cloud-only-user',
-    deviceId: 'cloud-only-device',
-    dbName: 'cloud-only-cache-test'
+    userId: 'offline-user',
+    deviceId: 'offline-device',
+    dbName: 'offline-cache-test'
   });
   await repository.initialize();
   await repository.saveEntity('products', { id: 'product-1', name: 'Tea' }, { enqueueSync: false });
-  await repository.setMetadata('cloud-only-marker', 'keep');
   const pendingAction = await repository.enqueueSyncAction({
     entityType: 'customers',
     payload: { id: 'customer-1', name: 'Amina' }
   });
 
-  repository.setCloudOnlyMode(true);
-  await repository.clearBusinessData();
-
-  assert.equal(await repository.getEntity('products', 'product-1'), null);
-  assert.equal(await repository.loadState('settings'), null);
-  assert.equal(await repository.getMetadata('cloud-only-marker'), 'keep');
+  assert.equal((await repository.getEntity('products', 'product-1')).name, 'Tea');
   assert.deepEqual((await repository.getSyncQueue()).map(action => action.id), [pendingAction.id]);
 });
 
-test('cloud-only mode queues cloud writes without persisting business records', async () => {
+test('repository persists state and entities locally by default', async () => {
   const repository = createBusinessRepository({
-    userId: 'cloud-only-write-user',
-    deviceId: 'cloud-only-write-device',
-    dbName: 'cloud-only-write-test',
-    cloudOnlyMode: true
+    userId: 'offline-write-user',
+    deviceId: 'offline-write-device',
+    dbName: 'offline-write-test'
   });
   await repository.initialize();
 
+  await repository.saveState('settings', { theme: 'dark' });
   await repository.saveEntity('products', { id: 'product-2', name: 'Coffee' });
 
-  assert.equal(await repository.getEntity('products', 'product-2'), null);
+  assert.deepEqual(await repository.loadState('settings'), { theme: 'dark' });
+  assert.equal((await repository.getEntity('products', 'product-2')).name, 'Coffee');
   assert.equal((await repository.getSyncQueue()).length, 1);
 });
 
@@ -147,6 +161,23 @@ test('createBusinessRepository persists entities and sync queue across repositor
   assert.equal(product.name, 'Coffee');
   assert.equal(queue.length, 1);
   assert.equal(queue[0].entityType, 'products');
+});
+
+test('saveEntity commits the local record and its sync action together', async () => {
+  const repository = createBusinessRepository({
+    userId: 'atomic-save-user',
+    deviceId: 'atomic-save-device',
+    dbName: 'atomic-entity-outbox-test'
+  });
+  await repository.initialize();
+
+  const saved = await repository.saveEntity('products', { id: 'product-atomic', name: 'Tea' });
+  const localRecord = await repository.getEntity('products', 'product-atomic');
+  const [queuedAction] = await repository.getSyncQueue();
+
+  assert.equal(localRecord.name, 'Tea');
+  assert.equal(queuedAction.payload.name, 'Tea');
+  assert.equal(queuedAction.recordId, saved.id);
 });
 
 test('calculatePendingSyncCount ignores wrapped state snapshots and uses real pending items', () => {

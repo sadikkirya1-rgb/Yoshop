@@ -12,3 +12,10 @@ test('getThemePreference resolves a safe theme even when settings are absent', (
   assert.equal(getThemePreference({ theme: 'dark' }, 'light'), 'dark');
   assert.equal(getThemePreference({ theme: '' }, 'light'), 'light');
 });
+
+test('normalizeSettings discards the retired cloud-only setting', () => {
+  assert.deepEqual(
+    normalizeSettings({ theme: 'dark', cloudOnlyMode: true }, { theme: 'light', currency: '$' }),
+    { theme: 'dark', currency: '$' }
+  );
+});

@@ -45,6 +45,52 @@ const CLOUD_HASH_IGNORED_KEYS = new Set([
   'authorizedEmptyOverwrite'
 ]);
 
+export const SYNC_SLOW_WARNING_MS = 5_000;
+export const SYNC_STALLED_WARNING_MS = 30_000;
+
+export function formatSyncWaitDuration(milliseconds = 0) {
+  const totalSeconds = Math.max(0, Math.floor(Number(milliseconds) / 1000));
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  if (totalMinutes < 60) return `${totalMinutes}m`;
+
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return minutes ? `${hours}h ${minutes}m` : `${hours}h`;
+}
+
+export function getSyncErrorGuidance(errorCode = '', errorMessage = '') {
+  const normalizedCode = String(errorCode || '').toLowerCase().split('/').pop();
+  const normalizedMessage = String(errorMessage || '').toLowerCase();
+  const code = normalizedCode || normalizedMessage;
+
+  if (code.includes('permission-denied')) return 'Access denied. Check that you are signed in to the correct shop account and have permission to sync.';
+  if (code.includes('unauthenticated')) return 'Your session may have expired. Sign in again to continue syncing.';
+  if (code.includes('resource-exhausted')) return 'The cloud service is rate-limiting requests. The app will retry; if this persists, contact support.';
+  if (code.includes('invalid-argument') || code.includes('failed-precondition')) return 'The cloud service rejected this change. Review the record and contact support if it keeps failing.';
+  if (code.includes('not-found')) return 'The target cloud record no longer exists. Review the data and retry manually if the change is still needed.';
+  if (code.includes('unavailable') || code.includes('deadline-exceeded') || code.includes('network') || code.includes('fetch')) {
+    return 'The network or cloud service did not respond. The app will retry automatically when available.';
+  }
+  return 'The change could not be synced. The app will retry automatically; see the technical details below.';
+}
+
+export function isRetryableSyncError(error) {
+  const code = String(error?.code || '').toLowerCase().split('/').pop();
+  const message = String(error?.message || error || '').toLowerCase();
+  const permanentCodes = new Set([
+    'permission-denied',
+    'unauthenticated',
+    'invalid-argument',
+    'failed-precondition',
+    'not-found'
+  ]);
+  if (permanentCodes.has(code)) return false;
+  if ([...permanentCodes].some(permanentCode => message.includes(permanentCode))) return false;
+  return true;
+}
+
 function normalizeCloudHashValue(value) {
   if (value === null || value === undefined) return null;
   if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return value;

@@ -1,6 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCloudDataHash, buildSettingsSyncPayload, buildTransactionSyncPayload, buildInvoiceNumber, normalizeInvoiceNumber, parseInvoiceSequence, getSyncQueueCollectionPath, getSyncQueueDocumentPath, shouldProtectEmptyOverwriteField, shouldApplyEmptyCloudSnapshot, mergeProtectedRecordArray, getPendingArraySnapshot, summarizeSyncResults } from '../sync-utils.mjs';
+import { buildCloudDataHash, buildSettingsSyncPayload, buildTransactionSyncPayload, buildInvoiceNumber, normalizeInvoiceNumber, parseInvoiceSequence, getSyncQueueCollectionPath, getSyncQueueDocumentPath, shouldProtectEmptyOverwriteField, shouldApplyEmptyCloudSnapshot, mergeProtectedRecordArray, getPendingArraySnapshot, summarizeSyncResults, formatSyncWaitDuration, getSyncErrorGuidance, isRetryableSyncError } from '../sync-utils.mjs';
+
+test('sync wait time is presented in readable units', () => {
+  assert.equal(formatSyncWaitDuration(4_999), '4s');
+  assert.equal(formatSyncWaitDuration(60_000), '1m');
+  assert.equal(formatSyncWaitDuration(3_660_000), '1h 1m');
+});
+
+test('sync failure guidance maps common Firebase and network errors', () => {
+  assert.match(getSyncErrorGuidance('permission-denied'), /Access denied/);
+  assert.match(getSyncErrorGuidance('auth/unauthenticated'), /Sign in again/);
+  assert.match(getSyncErrorGuidance('', 'Failed to fetch'), /network or cloud service/i);
+});
+
+test('permanent Firebase errors wait for user action instead of retrying automatically', () => {
+  assert.equal(isRetryableSyncError(Object.assign(new Error('Access denied'), { code: 'permission-denied' })), false);
+  assert.equal(isRetryableSyncError(new Error('network unavailable')), true);
+});
 
 test('cloud profile hash detects expense value and date changes', () => {
   const expense = { id: 'expense-1', amount: 25, date: '2026-12-01' };

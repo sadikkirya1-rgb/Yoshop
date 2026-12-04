@@ -80,8 +80,6 @@ VITE_FIREBASE_PROJECT_ID=yoshop-b502f
 VITE_FIREBASE_DATABASE_NAME=yoshop
 
 # Performance Settings
-SYNC_DEBOUNCE_DELAY=200
-MIN_SYNC_INTERVAL=500
 QUERY_CACHE_TTL=30000
 
 # Error Monitoring (optional)
@@ -139,7 +137,7 @@ Before deploying to production:
 | Admin shops load time | < 3s | ~1-2s |
 | Shops per page | 25 | 25 |
 | Query cache hits | > 80% | Depends on usage |
-| Real-time sync latency | < 500ms | < 200ms (debounced) |
+| Real-time sync latency | Measure against a production SLO | Network- and service-dependent; no fixed latency guarantee |
 | Error rate | < 5% | < 1% |
 | Memory usage | < 100MB | ~50-80MB |
 
@@ -210,9 +208,11 @@ function isRateLimited(userId) {
 - In-flight request tracking: No concurrent duplicates
 
 ### Sync Optimization
-- Real-time sync debounced: 200ms batch updates
-- Minimum sync interval: 500ms between syncs
-- Graceful degradation: Local-only mode if cloud fails
+- Queued entity writes persist the local record and outbox action together in one IndexedDB transaction.
+- Sync is scheduled immediately while online; Firestore and receiving-device latency determine when another device sees an update.
+- Transient failures retry automatically; permission, authentication, and invalid-data failures remain visible for manual attention.
+- The Sync Health panel shows pending age, retry attempts, next retry time, and available error details.
+- Offline changes remain queued locally until connectivity returns.
 
 ---
 

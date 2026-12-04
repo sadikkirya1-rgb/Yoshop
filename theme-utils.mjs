@@ -4,11 +4,13 @@ function normalizeSettings(settings, defaults = {}) {
     return base;
   }
 
-  return {
+  const normalized = {
     ...base,
     ...settings,
     theme: settings.theme === 'dark' ? 'dark' : 'light'
   };
+  delete normalized.cloudOnlyMode;
+  return normalized;
 }
 
 function getThemePreference(settings, fallback = 'light') {

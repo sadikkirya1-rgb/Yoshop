@@ -134,6 +134,7 @@ export function createRepositoryService(options = {}) {
       }
 
       const force = options.force === true;
+      const retryFailed = options.retryFailed === true;
       const queue = await repository.getSyncQueue();
       const results = new Array(Array.isArray(queue) ? queue.length : 0);
       const now = Date.now();
@@ -165,6 +166,16 @@ export function createRepositoryService(options = {}) {
           for (const { action, index: actionIndex } of groups[groupIndex]) {
             const nextRetryTime = action.nextRetryAt ? new Date(action.nextRetryAt).getTime() : 0;
 
+            if (!retryFailed && action.syncStatus === 'failed' && action.manualRetryRequired === true) {
+              results[actionIndex] = {
+                id: action.id,
+                status: 'failed',
+                error: action.lastError || 'Manual retry required.',
+                errorCode: action.lastErrorCode || ''
+              };
+              continue;
+            }
+
             if (!force && nextRetryTime && Number.isFinite(nextRetryTime) && nextRetryTime > now) {
               results[actionIndex] = {
                 id: action.id,
@@ -184,8 +195,14 @@ export function createRepositoryService(options = {}) {
               results[actionIndex] = { id: action.id, status: 'processed' };
               console.log('[SYNC] Processed action:', action.id);
             } catch (error) {
-              await repository.markSyncActionFailed(action.id, error.message || 'Sync failed');
-              results[actionIndex] = { id: action.id, status: 'pending', error: error.message || 'Sync failed' };
+              const errorMessage = error?.message || String(error || 'Sync failed');
+              await repository.markSyncActionFailed(action.id, error);
+              results[actionIndex] = {
+                id: action.id,
+                status: 'pending',
+                error: errorMessage,
+                errorCode: error?.code || ''
+              };
               console.warn('[SYNC] Action failed:', action.id, error && error.message);
             }
           }

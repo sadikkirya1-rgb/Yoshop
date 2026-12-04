@@ -39,9 +39,12 @@ function createFakeRepository(initialState = {}) {
       const item = syncQueue.find((entry) => entry.id === id);
       if (item) item.syncStatus = 'processing';
     },
-    async markSyncActionFailed(id, errorMessage) {
+    async markSyncActionFailed(id, error) {
       const item = syncQueue.find((entry) => entry.id === id);
-      if (item) item.lastError = errorMessage;
+      if (item) {
+        item.lastError = error instanceof Error ? error.message : String(error || 'Sync failed');
+        item.lastErrorCode = error && typeof error === 'object' && error.code ? String(error.code) : '';
+      }
     }
   };
 }
@@ -169,7 +172,7 @@ test('createRepositoryService keeps transient sync errors pending so they can re
     userId: 'user-1',
     deviceId: 'device-1',
     cloudSyncHandler: async () => {
-      throw new Error('Failed to fetch');
+      throw Object.assign(new Error('Failed to fetch'), { code: 'unavailable' });
     }
   });
 
@@ -180,8 +183,40 @@ test('createRepositoryService keeps transient sync errors pending so they can re
   const queued = await fakeRepository.getSyncQueue();
 
   assert.equal(results[0].status, 'pending');
+  assert.equal(results[0].errorCode, 'unavailable');
   assert.equal(queued.length, 1);
   assert.equal(queued[0].id, 'sync-999');
+  assert.equal(queued[0].lastError, 'Failed to fetch');
+  assert.equal(queued[0].lastErrorCode, 'unavailable');
+});
+
+test('createRepositoryService retries permanent failures only on explicit user request', async () => {
+  const fakeRepository = createFakeRepository();
+  const handled = [];
+  const service = createRepositoryService({
+    repository: fakeRepository,
+    cloudSyncHandler: async action => handled.push(action.id)
+  });
+  const failedAction = await service.enqueueSyncAction({
+    id: 'sync-permission-denied',
+    entityType: 'customers',
+    payload: { id: 'customer-1' }
+  });
+  failedAction.syncStatus = 'failed';
+  failedAction.manualRetryRequired = true;
+  failedAction.lastError = 'Permission denied';
+
+  const skipped = await service.flushSyncQueue();
+  assert.equal(skipped[0].status, 'failed');
+  assert.equal(handled.length, 0);
+
+  const forcedBackgroundFlush = await service.flushSyncQueue({ force: true });
+  assert.equal(forcedBackgroundFlush[0].status, 'failed');
+  assert.equal(handled.length, 0);
+
+  const retried = await service.flushSyncQueue({ force: true, retryFailed: true });
+  assert.equal(retried[0].status, 'processed');
+  assert.deepEqual(handled, ['sync-permission-denied']);
 });
 
 test('createRepositoryService excludes local-only cart and UI state from cloud sync while keeping true business state synced', async () => {

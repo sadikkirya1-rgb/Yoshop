@@ -1,3 +1,5 @@
+import { isRetryableSyncError } from './sync-utils.mjs';
+
 const DEFAULT_ENTITY_STORES = [
   'products',
   'categories',
@@ -70,28 +72,6 @@ const ENTITY_STORE_MAP = {
 
 const MEMORY_DATABASES = new Map();
 
-function createMockRequest(result, error = null) {
-  const request = { result, error };
-  return request;
-}
-
-function dispatchMockRequest(request, result, error = null) {
-  request.result = result;
-  request.error = error;
-  queueMicrotask(() => {
-    if (error) {
-      if (typeof request.onerror === 'function') {
-        request.onerror({ target: request });
-      }
-      return;
-    }
-    if (typeof request.onsuccess === 'function') {
-      request.onsuccess({ target: request });
-    }
-  });
-  return request;
-}
-
 function createMemoryDatabase(dbName) {
   const stores = new Map();
   const ensureStore = (storeName) => {
@@ -106,14 +86,38 @@ function createMemoryDatabase(dbName) {
     objectStoreNames: {
       contains: (storeName) => stores.has(storeName)
     },
-    transaction(storeNames, mode) {
-      const names = Array.isArray(storeNames) ? storeNames : [storeNames];
+    transaction() {
+      let outstandingRequests = 0;
+      let completionScheduled = false;
       const transaction = {
         objectStore(storeName) {
           const store = ensureStore(storeName);
+          const dispatchTransactionRequest = (request, result, error = null) => {
+            outstandingRequests += 1;
+            request.result = result;
+            request.error = error;
+            queueMicrotask(() => {
+              if (error) {
+                if (typeof request.onerror === 'function') request.onerror({ target: request });
+              } else if (typeof request.onsuccess === 'function') {
+                request.onsuccess({ target: request });
+              }
+              outstandingRequests -= 1;
+              if (outstandingRequests === 0 && !completionScheduled) {
+                completionScheduled = true;
+                queueMicrotask(() => {
+                  completionScheduled = false;
+                  if (outstandingRequests === 0 && typeof transaction.oncomplete === 'function') {
+                    transaction.oncomplete();
+                  }
+                });
+              }
+            });
+            return request;
+          };
           return {
             get(key) {
-              return dispatchMockRequest(createMockRequest(store.get(key)), store.get(key));
+              return dispatchTransactionRequest({ result: store.get(key), error: null }, store.get(key));
             },
             put(value) {
               let storageKey = null;
@@ -128,22 +132,19 @@ function createMemoryDatabase(dbName) {
               }
               const actualKey = storageKey ?? value;
               store.set(actualKey, value);
-              return dispatchMockRequest(createMockRequest(value), value);
+              return dispatchTransactionRequest({ result: value, error: null }, value);
             },
             getAll() {
-              return dispatchMockRequest(createMockRequest(Array.from(store.values())), Array.from(store.values()));
+              const values = Array.from(store.values());
+              return dispatchTransactionRequest({ result: values, error: null }, values);
             },
             delete(key) {
               store.delete(key);
-              return dispatchMockRequest(createMockRequest(undefined), undefined);
+              return dispatchTransactionRequest({ result: undefined, error: null }, undefined);
             },
             clear() {
               store.clear();
-              const request = dispatchMockRequest(createMockRequest(undefined), undefined);
-              queueMicrotask(() => {
-                if (typeof transaction.oncomplete === 'function') transaction.oncomplete();
-              });
-              return request;
+              return dispatchTransactionRequest({ result: undefined, error: null }, undefined);
             }
           };
         }
@@ -384,7 +385,6 @@ export function createBusinessRepository(options = {}) {
   let db = null;
   let dbPromise = null;
   let memoryDatabase = null;
-  let cloudOnlyMode = options.cloudOnlyMode === true;
 
   function resolveStoreName(entityType) {
     if (!entityType) return storeName;
@@ -461,6 +461,54 @@ export function createBusinessRepository(options = {}) {
     });
   };
 
+  const createActionEnvelope = (action) => createSyncEnvelope(action.entityType || 'snapshot', action.payload || action, {
+    businessId: action.businessId || userId,
+    userId: action.userId || userId,
+    staffId: action.staffId || 'system',
+    updatedBy: action.updatedBy || userId,
+    deviceId: action.deviceId || deviceId
+  });
+
+  const enqueueEnvelopeInTransaction = (objectStore, envelope) => {
+    const writeEnvelope = () => objectStore.put(envelope);
+
+    if (!canDedupeSyncAction(envelope)) {
+      writeEnvelope();
+      return;
+    }
+
+    const dedupeKey = getQueueDedupeKey(envelope);
+    if (!dedupeKey) {
+      writeEnvelope();
+      return;
+    }
+
+    const allRequest = objectStore.getAll();
+    allRequest.onsuccess = () => {
+      const existingItems = allRequest.result || [];
+      if (existingItems.some(existing =>
+        existing &&
+        existing.id === envelope.id &&
+        existing.syncStatus === 'processing'
+      )) {
+        envelope.id = createUniqueSyncActionId(envelope.id);
+      }
+
+      const duplicates = existingItems.filter(existing =>
+        existing &&
+        existing.id !== envelope.id &&
+        existing.syncStatus !== 'processing' &&
+        canDedupeSyncAction(existing) &&
+        getQueueDedupeKey(existing) === dedupeKey
+      );
+
+      duplicates.forEach(existing => objectStore.delete(existing.id));
+      envelope.dedupeKey = dedupeKey;
+      envelope.replacedQueuedActions = duplicates.length;
+      writeEnvelope();
+    };
+  };
+
   const repository = {
     getDbName: () => dbName,
     db: null,
@@ -470,17 +518,15 @@ export function createBusinessRepository(options = {}) {
     },
     getEntityStoreNames: () => [...DEFAULT_ENTITY_STORES],
     saveState: async (key, value) => {
-      if (cloudOnlyMode) return value;
       await writeValue(storeName, key, value);
       return value;
     },
-    loadState: async (key) => cloudOnlyMode ? null : readValue(storeName, key),
+    loadState: async (key) => readValue(storeName, key),
     saveSnapshot: async (snapshot) => {
-      if (cloudOnlyMode) return snapshot;
       await writeValue(storeName, 'business_snapshot', snapshot);
       return snapshot;
     },
-    loadSnapshot: async () => cloudOnlyMode ? null : readValue(storeName, 'business_snapshot'),
+    loadSnapshot: async () => readValue(storeName, 'business_snapshot'),
     saveEntity: async (entityType, entity, options = { enqueueSync: true }) => {
       const storeNameForEntity = resolveStoreName(entityType);
       const now = new Date().toISOString();
@@ -497,11 +543,10 @@ export function createBusinessRepository(options = {}) {
         syncStatus: entity?.syncStatus || 'pending'
       };
 
-      if (!cloudOnlyMode) {
+      if (options.enqueueSync === false) {
         await writeEntityValue(storeNameForEntity, normalized);
-      }
-      if (options.enqueueSync !== false) {
-        await repository.enqueueSyncAction({
+      } else {
+        const envelope = createActionEnvelope({
           entityType: storeNameForEntity,
           payload: normalized,
           businessId: normalized.businessId,
@@ -510,12 +555,20 @@ export function createBusinessRepository(options = {}) {
           deviceId: normalized.deviceId,
           updatedBy: normalized.userId
         });
+        const database = await open();
+        await new Promise((resolve, reject) => {
+          const transaction = database.transaction([storeNameForEntity, queueStoreName], 'readwrite');
+          transaction.oncomplete = () => resolve();
+          transaction.onerror = () => reject(transaction.error || new Error('Failed to save entity and enqueue sync action'));
+          transaction.onabort = () => reject(transaction.error || new Error('Entity save and sync queue update were aborted'));
+          transaction.objectStore(storeNameForEntity).put(normalized);
+          enqueueEnvelopeInTransaction(transaction.objectStore(queueStoreName), envelope);
+        });
       }
       return normalized;
     },
     getEntity: async (entityType, id) => {
       const storeNameForEntity = resolveStoreName(entityType);
-      if (cloudOnlyMode && storeNameForEntity !== queueStoreName && storeNameForEntity !== metadataStoreName) return null;
       const database = await open();
       return new Promise((resolve, reject) => {
         const transaction = database.transaction([storeNameForEntity], 'readonly');
@@ -527,7 +580,6 @@ export function createBusinessRepository(options = {}) {
     },
     listEntities: async (entityType, filter = {}) => {
       const storeNameForEntity = resolveStoreName(entityType);
-      if (cloudOnlyMode && storeNameForEntity !== queueStoreName && storeNameForEntity !== metadataStoreName) return [];
       const database = await open();
       return new Promise((resolve, reject) => {
         const transaction = database.transaction([storeNameForEntity], 'readonly');
@@ -560,24 +612,6 @@ export function createBusinessRepository(options = {}) {
         request.onerror = () => reject(request.error || new Error(`Failed to delete ${id}`));
       });
     },
-    setCloudOnlyMode: (enabled) => {
-      cloudOnlyMode = enabled === true;
-    },
-    clearBusinessData: async () => {
-      const database = await open();
-      const stores = [...new Set([...DEFAULT_ENTITY_STORES, storeName])].filter(store =>
-        store !== queueStoreName && store !== metadataStoreName
-      );
-      for (const store of stores) {
-        await new Promise((resolve, reject) => {
-          const transaction = database.transaction([store], 'readwrite');
-          transaction.oncomplete = () => resolve();
-          transaction.onerror = () => reject(transaction.error || new Error(`Failed to clear ${store}`));
-          transaction.onabort = () => reject(transaction.error || new Error(`Failed to clear ${store}`));
-          transaction.objectStore(store).clear();
-        });
-      }
-    },
     saveBusinessProfile: async (profile) => repository.saveEntity('businessProfile', { ...profile, id: profile?.id || 'default' }),
     loadBusinessProfile: async () => repository.getEntity('businessProfile', 'default'),
     saveAuditEvent: async (event) => repository.saveEntity('auditLog', event),
@@ -593,62 +627,15 @@ export function createBusinessRepository(options = {}) {
     },
     enqueueSyncAction: async (action) => {
       const database = await open();
-      const envelope = createSyncEnvelope(action.entityType || 'snapshot', action.payload || action, {
-        businessId: action.businessId || userId,
-        userId: action.userId || userId,
-        staffId: action.staffId || 'system',
-        updatedBy: action.updatedBy || userId,
-        deviceId: action.deviceId || deviceId
-      });
+      const envelope = createActionEnvelope(action);
 
       await new Promise((resolve, reject) => {
         const transaction = database.transaction([queueStoreName], 'readwrite');
         const objectStore = transaction.objectStore(queueStoreName);
-
-        const writeEnvelope = () => {
-          const request = objectStore.put(envelope);
-          request.onsuccess = () => resolve();
-          request.onerror = () => reject(request.error || new Error('Failed to enqueue sync action'));
-        };
-
-        if (!canDedupeSyncAction(envelope)) {
-          writeEnvelope();
-          return;
-        }
-
-        const dedupeKey = getQueueDedupeKey(envelope);
-        if (!dedupeKey) {
-          writeEnvelope();
-          return;
-        }
-
-        const allRequest = objectStore.getAll();
-        allRequest.onsuccess = () => {
-          const existingItems = allRequest.result || [];
-          if (existingItems.some(existing =>
-            existing &&
-            existing.id === envelope.id &&
-            existing.syncStatus === 'processing'
-          )) {
-            envelope.id = createUniqueSyncActionId(envelope.id);
-          }
-
-          const duplicates = existingItems.filter(existing =>
-            existing &&
-            existing.id !== envelope.id &&
-            existing.syncStatus !== 'processing' &&
-            canDedupeSyncAction(existing) &&
-            getQueueDedupeKey(existing) === dedupeKey
-          );
-
-          duplicates.forEach(existing => objectStore.delete(existing.id));
-
-          envelope.dedupeKey = dedupeKey;
-          envelope.replacedQueuedActions = duplicates.length;
-          writeEnvelope();
-        };
-
-        allRequest.onerror = () => reject(allRequest.error || new Error('Failed to inspect sync queue'));
+        transaction.oncomplete = () => resolve(envelope);
+        transaction.onerror = () => reject(transaction.error || new Error('Failed to enqueue sync action'));
+        transaction.onabort = () => reject(transaction.error || new Error('Sync queue update was aborted'));
+        enqueueEnvelopeInTransaction(objectStore, envelope);
       });
 
       // Debug: log enqueue details for tracing
@@ -700,7 +687,7 @@ export function createBusinessRepository(options = {}) {
         request.onerror = () => reject(request.error || new Error('Failed to clear sync action'));
       });
     },
-    markSyncActionFailed: async (id, errorMessage) => {
+    markSyncActionFailed: async (id, error) => {
       const database = await open();
       return new Promise((resolve, reject) => {
         const transaction = database.transaction([queueStoreName], 'readwrite');
@@ -715,13 +702,22 @@ export function createBusinessRepository(options = {}) {
           }
           const now = new Date();
           const retryCount = Number(current.retryCount || current.attempts || 0) + 1;
+          const errorMessage = error instanceof Error ? error.message : String(error || 'Sync failed');
+          const errorCode = error && typeof error === 'object' && error.code
+            ? String(error.code)
+            : '';
+          const retryable = isRetryableSyncError(error);
 
-          current.syncStatus = 'retry';
+          current.syncStatus = retryable ? 'retry' : 'failed';
           current.retryCount = retryCount;
           current.attempts = retryCount;
           current.lastError = errorMessage;
+          current.lastErrorCode = errorCode;
+          current.manualRetryRequired = !retryable;
           current.lastAttemptAt = now.toISOString();
-          current.nextRetryAt = new Date(now.getTime() + getSyncRetryDelayMs(retryCount)).toISOString();
+          current.nextRetryAt = retryable
+            ? new Date(now.getTime() + getSyncRetryDelayMs(retryCount)).toISOString()
+            : null;
           current.updatedAt = now.toISOString();
 
           const putRequest = objectStore.put(current);
