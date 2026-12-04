@@ -1,4 +1,4 @@
-const CACHE_NAME = 'yoshop-v142';
+const CACHE_NAME = 'yoshop-v143';
 const isGitHubPreview = self.location.hostname.endsWith('.github.dev');
 
 const APP_SHELL_URLS = [
@@ -23,9 +23,9 @@ const APP_SHELL_URLS = [
   '/assetlinks.json',
 
   '/style.css',
-  '/style.css?v=20261130-settings-save-workflow-v4',
+  '/style.css?v=20261204-startup-feedback-v1',
   '/app.js',
-  '/app.js?v=20261130-settings-save-workflow-v4',
+  '/app.js?v=20261204-startup-feedback-v1',
   '/kiosk.css?v=20261109-service-ticket-v3',
   '/service-ticket-page.css?v=20261109-service-ticket-layout-v5',
   '/kiosk.js?v=20261109-service-ticket-v4',
@@ -58,13 +58,7 @@ const APP_SHELL_URLS = [
   '/assets/icons/No%20Connection.svg',
 
   'https://cdn.jsdelivr.net/npm/chart.js',
-  'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js',
-  'https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.29/jspdf.plugin.autotable.min.js',
-  'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js',
   'https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js',
-  'https://unpkg.com/html5-qrcode',
-  'https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js',
-  'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js',
 
   'https://www.gstatic.com/firebasejs/12.13.0/firebase-app.js',
   'https://www.gstatic.com/firebasejs/12.13.0/firebase-analytics.js',
@@ -74,6 +68,14 @@ const APP_SHELL_URLS = [
   'https://www.gstatic.com/firebasejs/12.13.0/firebase-functions.js',
   'https://www.gstatic.com/firebasejs/12.13.0/firebase-messaging.js'
 ];
+
+const OPTIONAL_LIBRARY_URLS = new Set([
+  'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js',
+  'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js',
+  'https://unpkg.com/html5-qrcode',
+  'https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js',
+  'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js'
+]);
 
 const QUERYLESS_APP_PATHS = new Set([
   '/',
@@ -106,6 +108,19 @@ const QUERYLESS_APP_PATHS = new Set([
   '/permission-utils.mjs'
 ]);
 
+const STATIC_APP_PATHS = new Set(
+  APP_SHELL_URLS
+    .filter((url) => url.startsWith('/'))
+    .map((url) => new URL(url, self.location.origin).pathname)
+);
+const STATIC_EXTERNAL_APP_URLS = new Set(
+  APP_SHELL_URLS
+    .filter((url) => !url.startsWith('/'))
+    .concat([...OPTIONAL_LIBRARY_URLS])
+    .map((url) => new URL(url, self.location.origin).href)
+);
+const NAVIGATION_NETWORK_TIMEOUT_MS = 2500;
+
 function getCacheKey(request) {
   const url = new URL(request.url);
 
@@ -120,6 +135,12 @@ function getCacheKey(request) {
   return request;
 }
 
+function isStaticAppRequest(request) {
+  const url = new URL(request.url);
+  return (url.origin === self.location.origin && STATIC_APP_PATHS.has(url.pathname)) ||
+    STATIC_EXTERNAL_APP_URLS.has(url.href);
+}
+
 async function putInCache(request, response) {
   if (!response) return response;
 
@@ -127,6 +148,59 @@ async function putInCache(request, response) {
   const copy = response.clone();
   await cache.put(getCacheKey(request), copy);
   return response;
+}
+
+async function fetchAndCache(request) {
+  const response = await fetch(request);
+  if (!response || (!response.ok && response.type !== 'opaque')) {
+    throw new Error(`Unable to fetch ${request.url}`);
+  }
+  await putInCache(request, response.clone())
+    .catch((error) => console.warn('[SW] Could not cache app asset:', request.url, error));
+  return response;
+}
+
+async function getOfflineResponse(request) {
+  const cachedResponse = await caches.match(getCacheKey(request), { ignoreSearch: true });
+  if (cachedResponse) return cachedResponse;
+
+  if (request.mode === 'navigate') {
+    return (
+      await caches.match('/index.html') ||
+      await caches.match('/') ||
+      new Response('YoShop is offline. Open the app once while online to finish installing offline files.', {
+        status: 503,
+        headers: { 'Content-Type': 'text/plain' }
+      })
+    );
+  }
+
+  if (request.destination === 'style') {
+    return new Response('', { headers: { 'Content-Type': 'text/css' } });
+  }
+
+  if (request.destination === 'script') {
+    return new Response('/* Offline: script resource unavailable */', {
+      status: 503,
+      headers: { 'Content-Type': 'text/javascript; charset=utf-8' }
+    });
+  }
+
+  if (request.destination === 'image') {
+    return new Response(null, { status: 204 });
+  }
+
+  return new Response('Offline: resource not available', {
+    status: 408,
+    headers: { 'Content-Type': 'text/plain' }
+  });
+}
+
+function fetchNavigationWithTimeout(request) {
+  return Promise.race([
+    fetch(request),
+    new Promise((resolve) => setTimeout(() => resolve(null), NAVIGATION_NETWORK_TIMEOUT_MS))
+  ]);
 }
 
 async function cacheAppShell() {
@@ -177,6 +251,33 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  if (request.mode === 'navigate') {
+    const networkResponse = fetchNavigationWithTimeout(request)
+      .then((response) => {
+        if (!response || (!response.ok && response.type !== 'opaque')) {
+          throw new Error('Navigation request failed');
+        }
+        return putInCache(request, response.clone());
+      })
+      .catch(() => null);
+
+    event.waitUntil(networkResponse.then(() => undefined));
+    event.respondWith(networkResponse.then((response) => response || getOfflineResponse(request)));
+    return;
+  }
+
+  if (isStaticAppRequest(request)) {
+    const cachedResponse = caches.match(getCacheKey(request), { ignoreSearch: true });
+    const networkUpdate = fetchAndCache(request).catch(() => null);
+
+    event.waitUntil(networkUpdate.then(() => undefined));
+    event.respondWith(
+      cachedResponse.then((cached) => cached || networkUpdate)
+        .then((response) => response || getOfflineResponse(request))
+    );
+    return;
+  }
+
   event.respondWith(
     fetch(request)
       .then((networkResponse) => {
@@ -186,43 +287,7 @@ self.addEventListener('fetch', (event) => {
         putInCache(request, networkResponse.clone()).catch(() => { });
         return networkResponse;
       })
-      .catch(async () => {
-        const cachedResponse = await caches.match(getCacheKey(request), { ignoreSearch: true });
-        if (cachedResponse) {
-          return cachedResponse;
-        }
-
-        if (request.mode === 'navigate') {
-          return (
-            await caches.match('/index.html') ||
-            await caches.match('/') ||
-            new Response('YoShop is offline. Open the app once while online to finish installing offline files.', {
-              status: 503,
-              headers: { 'Content-Type': 'text/plain' }
-            })
-          );
-        }
-
-        if (request.destination === 'style') {
-          return new Response('', { headers: { 'Content-Type': 'text/css' } });
-        }
-
-        if (request.destination === 'script') {
-          return new Response('/* Offline: script resource unavailable */', {
-            status: 503,
-            headers: { 'Content-Type': 'text/javascript; charset=utf-8' }
-          });
-        }
-
-        if (request.destination === 'image') {
-          return new Response(null, { status: 204 });
-        }
-
-        return new Response('Offline: resource not available', {
-          status: 408,
-          headers: { 'Content-Type': 'text/plain' }
-        });
-      })
+      .catch(() => getOfflineResponse(request))
   );
 });
 

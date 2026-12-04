@@ -95,8 +95,10 @@ ENABLE_HEALTH_CHECKS=true
 Update `sw.js` cache version for each deployment:
 
 ```javascript
-const CACHE_NAME = 'yoshop-v33'; // Increment this version on each release
+const CACHE_NAME = 'yoshop-v143'; // Increment this version on each release
 ```
+
+The service worker serves cached app-shell assets immediately while refreshing them in the background. Page navigation tries the network briefly, then uses the cached app page if the connection is slow. Keep the app-shell asset list and cache version in sync when publishing. PDF/image export, QR scanning, and mobile-scanner libraries are loaded only when those features are used; their first use requires a connection unless the browser has already cached them.
 
 ### 6. **Kiosk Menu and Push Alerts**
 

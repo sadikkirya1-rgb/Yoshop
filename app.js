@@ -53,6 +53,65 @@ const firebaseConfig = {
 };
 const FIREBASE_MESSAGING_VAPID_KEY = 'PASTE_FIREBASE_WEB_PUSH_PUBLIC_KEY_HERE';
 
+const OPTIONAL_EXTERNAL_LIBRARIES = {
+  jspdf: {
+    url: 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js',
+    isLoaded: () => typeof window.jspdf?.jsPDF === 'function'
+  },
+  html2canvas: {
+    url: 'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js',
+    isLoaded: () => typeof window.html2canvas === 'function'
+  },
+  html5Qrcode: {
+    url: 'https://unpkg.com/html5-qrcode',
+    isLoaded: () => typeof window.Html5QrcodeScanner === 'function'
+  },
+  peerjs: {
+    url: 'https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js',
+    isLoaded: () => typeof window.Peer === 'function'
+  },
+  qrcode: {
+    url: 'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js',
+    isLoaded: () => typeof window.QRCode === 'function'
+  }
+};
+const optionalLibraryLoads = new Map();
+
+function loadOptionalLibrary(name) {
+  const library = OPTIONAL_EXTERNAL_LIBRARIES[name];
+  if (!library) return Promise.reject(new Error(`Unknown optional library: ${name}`));
+  if (library.isLoaded()) return Promise.resolve();
+
+  const pendingLoad = optionalLibraryLoads.get(name);
+  if (pendingLoad) return pendingLoad;
+
+  const loadPromise = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = library.url;
+    script.async = true;
+    const timeoutId = window.setTimeout(() => {
+      script.remove();
+      reject(new Error(`Loading ${name} took too long. Check your connection and try again.`));
+    }, 12000);
+    script.onload = () => {
+      window.clearTimeout(timeoutId);
+      if (library.isLoaded()) resolve();
+      else reject(new Error(`The ${name} library loaded without its expected API.`));
+    };
+    script.onerror = () => {
+      window.clearTimeout(timeoutId);
+      reject(new Error(`Could not load the ${name} library. Check your internet connection and try again.`));
+    };
+    document.head.appendChild(script);
+  }).catch(error => {
+    optionalLibraryLoads.delete(name);
+    throw error;
+  });
+
+  optionalLibraryLoads.set(name, loadPromise);
+  return loadPromise;
+}
+
 // REPLACEMENT: Put your actual Firebase UID here (find it in Firebase Console > Auth)
 const MASTER_APP_ADMIN_UID = "Y0N3Ny1AX9VZEQb6AdRwhK8xpkg2"; // Also detects sadikkirya@gmail.com automatically
 const APP_ADMIN_CONTACT_EMAIL = 'sadikkirya@gmail.com';
@@ -5990,17 +6049,25 @@ function renderSyncStatus({ state, label, title, background, showBadge = true })
 }
 
 async function syncNow() {
-  if (!currentUser) return alert("Please login to sync data to the cloud.");
+  if (!currentUser) {
+    showActionToast('Sign in before syncing changes to the cloud.', 'warning');
+    return;
+  }
 
   const syncBtn = document.getElementById('header-sync-status');
 
   renderSyncStatus({ state: 'syncing', label: '', title: 'Online • syncing to cloud...', background: '#f59e0b', showBadge: false });
-  if (syncBtn) syncBtn.disabled = true;
+  if (syncBtn) {
+    syncBtn.disabled = true;
+    syncBtn.setAttribute('aria-busy', 'true');
+  }
+  showActionToast('Syncing your saved changes...', 'info', 6000);
 
   try {
     if (!navigator.onLine) {
       await updateOnlineStatus();
-      return alert("You are offline. Your changes are saved locally and will sync when internet returns.");
+      showActionToast('You are offline. Changes are saved on this device and will sync when internet returns.', 'warning');
+      return;
     }
 
     await saveData();
@@ -6009,14 +6076,20 @@ async function syncNow() {
 
     if (syncSummary.failed > 0) {
       syncFailureCount += syncSummary.failed;
+      showActionToast(`Sync finished with ${syncSummary.failed} item(s) needing attention.`, 'warning');
     } else {
       syncFailureCount = 0;
+      showActionToast('Sync complete. Your changes are up to date.', 'success');
     }
   } catch (e) {
     syncFailureCount++;
-    alert("Sync failed: " + e.message);
+    console.error('[SYNC] Manual sync failed:', e);
+    showActionToast(`Sync failed: ${e.message || 'Please try again.'}`, 'error', 7000);
   } finally {
-    if (syncBtn) syncBtn.disabled = false;
+    if (syncBtn) {
+      syncBtn.disabled = false;
+      syncBtn.removeAttribute('aria-busy');
+    }
     await updateOnlineStatus();
   }
 }
@@ -7406,7 +7479,8 @@ function getRestorableActiveTabId() {
   });
 }
 
-function showTab(tabId, btn) {
+let activeTabRenderId = 0;
+async function showTab(tabId, btn) {
   if (settings?.waterRefillingMode === true && ['kioskMenuTab', 'wastageLossTab'].includes(tabId)) {
     return showAppAlert('This section is hidden while Water Refilling Mode is enabled.', 'Water Station Mode');
   }
@@ -7448,83 +7522,108 @@ function showTab(tabId, btn) {
   applyRolePermissions();
 
   // Special rendering logic for tabs
-  switch (tabId) {
-    case 'dashboardTab':
-      initializeDashboardFilters();
-      updateDashboard();
-      break;
-    case 'transactionsTab':
-      renderTransactions();
-      break;
-    case 'menuTab':
-      renderMenu();
-      break;
-    case 'waterStationTab':
-      renderWaterStationPanel();
-      break;
-    case 'kioskMenuTab':
-      initializeKioskMenuTab();
-      break;
-    case 'addDishTab':
-      renderDishesTable();
-      break;
-    case 'categoryTab':
-      renderCategoryList();
-      break;
-    case 'unitTab':
-      renderUnitList();
-      break;
-    case 'staffTab':
-      renderStaffList();
-      break;
-    case 'customerTab':
-      renderCustomerList();
-      renderInvoices();
-      break;
-    case 'healthcareTab':
-      renderHealthcarePatients();
-      break;
-    case 'invoicesTab':
-      renderInvoices();
-      break;
-    case 'settingsTab':
-      loadSettings();
-      renderSyncHealthPanel().catch(console.warn);
-      break;
-    case 'stockTab':
-      toggleLowStockReportSection(true);
-      renderInventoryReport(); // For the low stock report
-      renderStockListTable(); // For the main stock table
-      renderUnitList();
-      renderRestockHistoryTable(); // For the main stock table
-      if (activeSection) activeSection.scrollIntoView({ behavior: 'auto', block: 'start' });
-      break;
-    case 'purchaseTab':
-      populatePurchaseFormOptions();
-      renderPurchaseHistory();
-      break;
-    case 'supplierTab':
-      renderSupplierList();
-      break;
-    case 'wastageLossTab':
-      populateWastageLossItemOptions();
-      renderWastageLossHistory();
-      break;
-    case 'reportsTab':
-      populateReportFilters();
-      renderReport();
-      break;
-    case 'appAdminTab':
-      initAppAdminDashboardLayout();
-      // Default to dashboard if no specific admin button is active
-      const activeBtn = document.querySelector('nav button.active');
-      if (activeBtn && activeBtn.id === 'nav-admin-shops') switchAppAdminView('shops');
-      else if (activeBtn && activeBtn.id === 'nav-admin-subscriptions') switchAppAdminView('subscriptions');
-      else if (activeBtn && activeBtn.id === 'nav-admin-shops-list') switchAppAdminView('shops-table');
-      else if (activeBtn && activeBtn.id === 'nav-admin-audit-report') switchAppAdminView('audit-report');
-      else if (activeBtn && activeBtn.id === 'nav-admin-settings') switchAppAdminView('settings');
-      else switchAppAdminView('dashboard');
-      break;
+  const renderId = ++activeTabRenderId;
+  const loadingStatus = activeSection ? document.createElement('div') : null;
+  if (loadingStatus) {
+    loadingStatus.className = 'section-loading-status';
+    loadingStatus.setAttribute('role', 'status');
+    const spinner = document.createElement('span');
+    spinner.className = 'loading-spinner';
+    spinner.setAttribute('aria-hidden', 'true');
+    const label = document.createElement('span');
+    label.textContent = 'Loading section...';
+    loadingStatus.append(spinner, label);
+    activeSection.prepend(loadingStatus);
+    activeSection.setAttribute('aria-busy', 'true');
+  }
+
+  try {
+    await new Promise(resolve => window.requestAnimationFrame(resolve));
+    if (renderId !== activeTabRenderId) return;
+
+    switch (tabId) {
+      case 'dashboardTab':
+        initializeDashboardFilters();
+        await updateDashboard();
+        break;
+      case 'transactionsTab':
+        await renderTransactions();
+        break;
+      case 'menuTab':
+        await renderMenu();
+        break;
+      case 'waterStationTab':
+        await renderWaterStationPanel();
+        break;
+      case 'kioskMenuTab':
+        await initializeKioskMenuTab();
+        break;
+      case 'addDishTab':
+        await renderDishesTable();
+        break;
+      case 'categoryTab':
+        await renderCategoryList();
+        break;
+      case 'unitTab':
+        await renderUnitList();
+        break;
+      case 'staffTab':
+        await renderStaffList();
+        break;
+      case 'customerTab':
+        await renderCustomerList();
+        await renderInvoices();
+        break;
+      case 'healthcareTab':
+        await renderHealthcarePatients();
+        break;
+      case 'invoicesTab':
+        await renderInvoices();
+        break;
+      case 'settingsTab':
+        await loadSettings();
+        await renderSyncHealthPanel();
+        break;
+      case 'stockTab':
+        toggleLowStockReportSection(true);
+        await renderInventoryReport(); // For the low stock report
+        await renderStockListTable(); // For the main stock table
+        await renderUnitList();
+        await renderRestockHistoryTable(); // For the main stock table
+        if (activeSection) activeSection.scrollIntoView({ behavior: 'auto', block: 'start' });
+        break;
+      case 'purchaseTab':
+        await populatePurchaseFormOptions();
+        await renderPurchaseHistory();
+        break;
+      case 'supplierTab':
+        await renderSupplierList();
+        break;
+      case 'wastageLossTab':
+        await populateWastageLossItemOptions();
+        await renderWastageLossHistory();
+        break;
+      case 'reportsTab':
+        await populateReportFilters();
+        await renderReport();
+        break;
+      case 'appAdminTab':
+        await initAppAdminDashboardLayout();
+        const activeBtn = document.querySelector('nav button.active');
+        if (activeBtn && activeBtn.id === 'nav-admin-shops') await switchAppAdminView('shops');
+        else if (activeBtn && activeBtn.id === 'nav-admin-subscriptions') await switchAppAdminView('subscriptions');
+        else if (activeBtn && activeBtn.id === 'nav-admin-shops-list') await switchAppAdminView('shops-table');
+        else if (activeBtn && activeBtn.id === 'nav-admin-audit-report') await switchAppAdminView('audit-report');
+        else if (activeBtn && activeBtn.id === 'nav-admin-settings') await switchAppAdminView('settings');
+        else await switchAppAdminView('dashboard');
+        break;
+    }
+  } catch (error) {
+    console.error(`[NAV] Failed to open section ${tabId}:`, error);
+    showActionToast('Could not open this section. Please try again.', 'error');
+  } finally {
+    loadingStatus?.remove();
+    if (renderId === activeTabRenderId) activeSection?.removeAttribute('aria-busy');
   }
 }
 
@@ -12178,7 +12277,7 @@ function closeReceiptModal() {
 async function prepareReceiptShareImage() {
   if (receiptSharePreparing) return;
   const receiptContentEl = document.getElementById('receiptContent');
-  if (!receiptContentEl || typeof html2canvas === 'undefined') {
+  if (!receiptContentEl) {
     receiptShareFile = null;
     receiptShareDataUrl = '';
     return;
@@ -12186,6 +12285,7 @@ async function prepareReceiptShareImage() {
 
   try {
     receiptSharePreparing = true;
+    await loadOptionalLibrary('html2canvas');
     const canvas = await html2canvas(receiptContentEl, {
       scale: 2,
       useCORS: true,
@@ -12208,16 +12308,11 @@ async function prepareReceiptShareImage() {
 }
 
 async function exportCurrentReceiptAsImage(format = 'png') {
-  if (typeof html2canvas === 'undefined') {
-    if (typeof showAppAlert === 'function') showAppAlert("Image export library not loaded. Please check your internet connection.");
-    else alert("Image export library not loaded. Please check your internet connection.");
-    return null;
-  }
-
   const receiptContentEl = document.getElementById('receiptContent');
   if (!receiptContentEl) return null;
 
   try {
+    await loadOptionalLibrary('html2canvas');
     const canvas = await html2canvas(receiptContentEl, {
       scale: 2,
       useCORS: true,
@@ -12242,16 +12337,13 @@ async function exportCurrentReceiptAsImage(format = 'png') {
 }
 
 async function downloadCurrentReceiptAsPDF() {
-  if (typeof window.jspdf === 'undefined') {
-    if (typeof showAppAlert === 'function') showAppAlert("PDF generation library not loaded. Please check your internet connection.");
-    else alert("PDF generation library not loaded. Please check your internet connection.");
-    return;
-  }
-
   const receiptContentEl = document.getElementById('receiptContent');
-  const { jsPDF } = window.jspdf;
+  if (!receiptContentEl) return;
 
+  showActionToast('Preparing invoice PDF...', 'info', 7000);
   try {
+    await loadOptionalLibrary('jspdf');
+    const { jsPDF } = window.jspdf;
     const exportResult = await exportCurrentReceiptAsImage('png');
     if (!exportResult) return;
 
@@ -12271,6 +12363,7 @@ async function downloadCurrentReceiptAsPDF() {
 
     pdf.addImage(imageDataUrl, 'PNG', x, y, scaledWidth, scaledHeight, undefined, 'FAST');
     pdf.save(`invoice-${Date.now()}.pdf`);
+    showActionToast('Invoice PDF downloaded.', 'success');
   } catch (error) {
     console.error('Error generating PDF:', error);
     if (typeof showAppAlert === 'function') showAppAlert('Could not generate PDF. There might be an issue with the receipt content.');
@@ -12279,6 +12372,7 @@ async function downloadCurrentReceiptAsPDF() {
 }
 
 async function downloadCurrentReceiptAsJPG() {
+  showActionToast('Preparing invoice image...', 'info', 7000);
   const exportResult = await exportCurrentReceiptAsImage('jpg');
   if (!exportResult) return;
 
@@ -12289,6 +12383,7 @@ async function downloadCurrentReceiptAsJPG() {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+  showActionToast('Invoice image downloaded.', 'success');
 }
 
 function buildReceiptShareText(transaction = null) {
@@ -14853,13 +14948,17 @@ function toggleReportOptionsDropdown() {
 }
 
 async function downloadReportPDF(orientation = 'p') {
-  if (typeof window.jspdf === 'undefined' || typeof html2canvas === 'undefined') {
-    alert("PDF libraries are not loaded.");
-    return;
-  }
   const reportOutput = document.getElementById('reportOutput');
   if (!reportOutput || reportOutput.innerText.trim() === '' || reportOutput.innerText.includes('No data available')) {
     return alert("Please generate a report first.");
+  }
+  showActionToast('Preparing report PDF...', 'info', 7000);
+  try {
+    await Promise.all([loadOptionalLibrary('jspdf'), loadOptionalLibrary('html2canvas')]);
+  } catch (error) {
+    console.error('[REPORT] Could not load PDF export libraries:', error);
+    showActionToast(error.message, 'error', 7000);
+    return;
   }
   const { jsPDF } = window.jspdf;
   const reportType = document.getElementById('reportType').value;
@@ -14922,6 +15021,7 @@ async function downloadReportPDF(orientation = 'p') {
     }
 
     pdf.save(`YoShop_Report_${reportType}_${reportDate}.pdf`);
+    showActionToast('Report PDF downloaded.', 'success');
   } catch (error) {
     console.error("Error generating PDF:", error);
     if (clone.parentNode) document.body.removeChild(clone);
@@ -14930,13 +15030,17 @@ async function downloadReportPDF(orientation = 'p') {
 }
 
 async function exportReportAsImage() {
-  if (typeof html2canvas === 'undefined') {
-    alert("Image library not loaded.");
-    return;
-  }
   const reportOutput = document.getElementById('reportOutput');
   if (!reportOutput || reportOutput.innerText.trim() === '' || reportOutput.innerText.includes('No data available')) {
     return alert("Please generate a report first.");
+  }
+  showActionToast('Preparing report image...', 'info', 7000);
+  try {
+    await loadOptionalLibrary('html2canvas');
+  } catch (error) {
+    console.error('[REPORT] Could not load image export library:', error);
+    showActionToast(error.message, 'error', 7000);
+    return;
   }
   const clone = reportOutput.cloneNode(true);
 
@@ -14968,6 +15072,7 @@ async function exportReportAsImage() {
     link.download = `YoShop_Report_${reportType}_${reportDate}.png`;
     link.href = canvas.toDataURL('image/png');
     link.click();
+    showActionToast('Report image downloaded.', 'success');
   } catch (error) {
     console.error("Error generating image:", error);
     if (clone.parentNode) document.body.removeChild(clone);
@@ -21319,6 +21424,27 @@ function handleSplashScreen() {
   });
 }
 
+function updateStartupStatus(message) {
+  const status = document.getElementById('startup-status-text');
+  if (status) status.textContent = message;
+}
+
+let actionToastTimeout = null;
+function showActionToast(message, state = 'info', duration = 4000) {
+  const toast = document.getElementById('app-feedback-toast');
+  if (!toast) return;
+
+  if (actionToastTimeout) window.clearTimeout(actionToastTimeout);
+  toast.textContent = message;
+  toast.dataset.state = state;
+  toast.setAttribute('aria-live', state === 'error' ? 'assertive' : 'polite');
+  toast.hidden = false;
+  actionToastTimeout = window.setTimeout(() => {
+    toast.hidden = true;
+    actionToastTimeout = null;
+  }, duration);
+}
+
 // ===== Settings Accordion =====
 function setSettingsContentMaxHeight(content) {
   const viewportHeight = window.visualViewport?.height || window.innerHeight;
@@ -24399,6 +24525,8 @@ function clearLocalShopCartAfterLoad() {
 
 async function mainInit() {
   try {
+    updateStartupStatus('Preparing secure local storage...');
+
     // Check if we are opening in Mobile Scanner Client Mode
     if (checkMobileScannerMode()) {
       return; // Stop normal app initialization
@@ -24408,15 +24536,18 @@ async function mainInit() {
     const lastUid = sessionStorage.getItem('currentUserUid') || localStorage.getItem('lastUserUid') || 'guest';
     await initDB(lastUid);
 
-    // Request persistent storage to prevent browser from clearing data
+    // Request persistent storage without holding up the first usable screen.
     if (navigator.storage && navigator.storage.persist) {
-      const isPersisted = await navigator.storage.persist();
-      console.log(`Persisted storage granted: ${isPersisted}`);
+      Promise.resolve()
+        .then(() => navigator.storage.persist())
+        .then(isPersisted => console.log(`Persisted storage granted: ${isPersisted}`))
+        .catch(error => console.warn('[LOCAL] Persistent storage request failed:', error));
     }
 
     resetDashboardCartState();
 
     // Load data from local IndexedDB
+    updateStartupStatus('Restoring your saved data...');
     const localData = await Promise.all([
       loadState('menu'),
       loadState('activeOrders'),
@@ -24498,6 +24629,7 @@ async function mainInit() {
     waterStationRecords = Array.isArray(localData[15]) ? localData[15] : [];
 
     // START UI IMMEDIATELY
+    updateStartupStatus('Opening your workspace...');
     settings = normalizeBusinessModeSettings(normalizeSettings(settings, defaultSettings));
     applyTheme();
     handleSplashScreen();
@@ -26359,7 +26491,16 @@ let conn = null;
 let lastScannedCodeMobile = '';
 let lastScannedTimeMobile = 0;
 
-function startMobileConnection() {
+async function startMobileConnection() {
+  showActionToast('Preparing mobile scanner connection...', 'info', 7000);
+  try {
+    await Promise.all([loadOptionalLibrary('peerjs'), loadOptionalLibrary('qrcode')]);
+  } catch (error) {
+    console.error('[SCANNER] Could not prepare mobile connection:', error);
+    showActionToast(error.message, 'error');
+    return;
+  }
+
   if (peer && !peer.destroyed) {
     showMobileConnectModal(peer.id);
     return;
@@ -26390,10 +26531,18 @@ function startMobileConnection() {
   });
 }
 
-function showMobileConnectModal(id) {
+async function showMobileConnectModal(id) {
   const modal = document.getElementById('mobileConnectModal');
   const qrContainer = document.getElementById('mobileConnectQR');
   const link = document.getElementById('mobileConnectLink');
+
+  try {
+    await loadOptionalLibrary('qrcode');
+  } catch (error) {
+    console.error('[SCANNER] Could not load QR code generator:', error);
+    showActionToast(error.message, 'error');
+    return;
+  }
 
   // Construct URL: current page + ?mobileScanner=ID
   const url = window.location.protocol + '//' + window.location.host + window.location.pathname + '?mobileScanner=' + id;
@@ -26434,13 +26583,18 @@ function checkMobileScannerMode() {
   const hostId = urlParams.get('mobileScanner');
 
   if (hostId) {
-    initMobileScannerClient(hostId);
+    initMobileScannerClient(hostId).catch(error => {
+      console.error('[SCANNER] Mobile scanner could not start:', error);
+      showActionToast(error.message || 'Mobile scanner could not start.', 'error', 7000);
+    });
     return true; // Stop normal app init
   }
   return false;
 }
 
-function initMobileScannerClient(hostId) {
+async function initMobileScannerClient(hostId) {
+  await loadOptionalLibrary('peerjs');
+
   // Hide splash and main app
   document.getElementById('splash-screen').style.display = 'none';
   document.body.classList.remove('loading');
@@ -26460,7 +26614,10 @@ function initMobileScannerClient(hostId) {
     conn.on('open', function () {
       statusEl.textContent = "Connected to POS ✅";
       statusEl.style.color = "#28a745";
-      startMobileCamera();
+      startMobileCamera().catch(error => {
+        console.error('[SCANNER] Could not start mobile camera:', error);
+        statusEl.textContent = 'Scanner unavailable. Check your connection and retry.';
+      });
     });
 
     conn.on('data', function (data) {
@@ -26484,7 +26641,8 @@ function initMobileScannerClient(hostId) {
   });
 }
 
-function startMobileCamera() {
+async function startMobileCamera() {
+  await loadOptionalLibrary('html5Qrcode');
   const scanner = new Html5QrcodeScanner("ms-reader", { fps: 10, qrbox: 250, aspectRatio: 1.0 }, false);
   scanner.render((decodedText) => {
     const now = Date.now();
@@ -26527,11 +26685,14 @@ function manualBarcodeInput() {
   })();
 }
 
-function startCameraScan() {
+async function startCameraScan() {
   document.getElementById('cameraScannerModal').style.display = 'flex';
+  showActionToast('Preparing camera scanner...', 'info', 7000);
 
-  // Small delay to ensure modal is rendered
-  setTimeout(() => {
+  try {
+    await loadOptionalLibrary('html5Qrcode');
+    // Let the modal paint before the scanner initializes the camera.
+    await new Promise(resolve => window.requestAnimationFrame(resolve));
     if (!html5QrcodeScanner) {
       html5QrcodeScanner = new Html5QrcodeScanner(
         "reader",
@@ -26545,8 +26706,13 @@ function startCameraScan() {
       }, (errorMessage) => {
         // parse error, ignore it.
       });
+      showActionToast('Camera scanner is ready.', 'success');
     }
-  }, 100);
+  } catch (error) {
+    console.error('[SCANNER] Could not start camera scanner:', error);
+    document.getElementById('cameraScannerModal').style.display = 'none';
+    showActionToast(error.message || 'Camera scanner could not start.', 'error', 7000);
+  }
 }
 
 function closeCameraScanner() {
@@ -26559,9 +26725,18 @@ function closeCameraScanner() {
   }
 }
 
-function generateAndPrintBarcodes() {
-  if (typeof JsBarcode === 'undefined' || typeof window.jspdf === 'undefined') {
-    return alert("Barcode libraries not loaded. Please check internet connection.");
+async function generateAndPrintBarcodes() {
+  if (typeof JsBarcode === 'undefined') {
+    return showActionToast('Barcode generator is unavailable. Please refresh and try again.', 'error');
+  }
+
+  showActionToast('Preparing barcode labels...', 'info', 7000);
+  try {
+    await loadOptionalLibrary('jspdf');
+  } catch (error) {
+    console.error('[BARCODE] Could not load PDF library:', error);
+    showActionToast(error.message, 'error', 7000);
+    return;
   }
 
   const { jsPDF } = window.jspdf;
@@ -26599,15 +26774,25 @@ function generateAndPrintBarcodes() {
   // To print, we open the PDF in a new tab (blob url)
   const pdfBlob = doc.output('bloburl');
   window.open(pdfBlob, '_blank');
+  showActionToast('Barcode labels are ready.', 'success');
 }
 
-function printDishLabel(index) {
-  if (typeof JsBarcode === 'undefined' || typeof window.jspdf === 'undefined') {
-    return alert("Barcode libraries not loaded. Please check internet connection.");
+async function printDishLabel(index) {
+  if (typeof JsBarcode === 'undefined') {
+    return showActionToast('Barcode generator is unavailable. Please refresh and try again.', 'error');
   }
 
   const item = menu[index];
   if (!item) return;
+
+  showActionToast('Preparing product label...', 'info', 7000);
+  try {
+    await loadOptionalLibrary('jspdf');
+  } catch (error) {
+    console.error('[BARCODE] Could not load PDF library:', error);
+    showActionToast(error.message, 'error', 7000);
+    return;
+  }
 
   const { jsPDF } = window.jspdf;
   // Create a small label PDF (60mm x 40mm)
@@ -26636,6 +26821,7 @@ function printDishLabel(index) {
 
   const pdfBlob = doc.output('bloburl');
   window.open(pdfBlob, '_blank');
+  showActionToast('Product label is ready.', 'success');
 }
 
 // ===== Sound Effects (Web Audio API — Shared Context for Mobile/PWA) =====
@@ -27405,7 +27591,17 @@ function renderKioskQr() {
   }
   if (!qrContainer) return;
   qrContainer.replaceChildren();
-  if (!url || typeof QRCode !== 'function') return;
+  if (!url) return;
+  if (typeof QRCode !== 'function') {
+    qrContainer.textContent = 'Preparing QR code...';
+    loadOptionalLibrary('qrcode')
+      .then(() => renderKioskQr())
+      .catch(error => {
+        console.error('[KIOSK] Could not load QR code generator:', error);
+        qrContainer.textContent = 'QR code unavailable. Check your connection and try again.';
+      });
+    return;
+  }
   new QRCode(qrContainer, {text: url, width: 220, height: 220, correctLevel: QRCode.CorrectLevel.M});
 }
 
