@@ -25,7 +25,7 @@ import { APP_STORAGE_KEYS_TO_CLEAR, getAppResetState, persistResetGuard, readRes
 import { groupCustomersByCompany, normalizeCompanyName } from './customer-company-utils.mjs';
 import { BUILT_IN_CUSTOMER_QUICK_MESSAGES, resolveCustomerQuickMessage } from './customer-message-utils.mjs';
 import { estimateNetworkQuality, getAdaptiveSyncConcurrency } from './network-utils.mjs';
-import { buildInvoiceListItems, mergeTransactionsPreservingDuplicates, deduplicateTransactions, getTransactionDuplicateKey, summarizeDebtInvoices, filterInvoiceRowsByStatus, filterInvoiceRowsBySalesBy, filterInvoiceRowsBySearch, calculateTotalExpenses, calculateTotalWastageLoss, calculatePurchaseAmount, summarizePurchaseImpact, calculateDashboardRevenueMetrics, calculateInvoicePaymentSummary, calculateDashboardPaymentMethodTotals, calculateInternalFundsAvailability, reverseLastInvoiceAdjustment, INVOICE_ROWS_PER_PAGE, paginateInvoiceItems, calculateInvoiceItemQuantityDeltas, retainTransactionsOutsideDateRange, getTransactionsForCustomer, calculateCustomerTotalPaid, reconcileCustomerTransactionReferences as reconcileCustomerTransactionRecords, isInvoiceVisibleToStaff, normalizeInvoiceHiddenStaffIds } from './invoice-utils.mjs';
+import { buildInvoiceListItems, mergeTransactionsPreservingDuplicates, deduplicateTransactions, deduplicateTransactionsInChunks, getTransactionDuplicateKey, summarizeDashboardInvoicesInChunks, summarizeDashboardListsInChunks, filterInvoiceRowsByStatus, filterInvoiceRowsBySalesBy, filterInvoiceRowsBySearch, calculateTotalExpenses, calculatePurchaseAmount, calculateDashboardRevenueMetricsInChunks, calculateInvoicePaymentSummary, calculateDashboardPaymentMethodTotalsInChunks, calculateInternalFundsAvailability, reverseLastInvoiceAdjustment, INVOICE_ROWS_PER_PAGE, paginateInvoiceItems, calculateInvoiceItemQuantityDeltas, retainTransactionsOutsideDateRange, getTransactionsForCustomer, calculateCustomerTotalPaid, reconcileCustomerTransactionReferences as reconcileCustomerTransactionRecords, isInvoiceVisibleToStaff, normalizeInvoiceHiddenStaffIds } from './invoice-utils.mjs';
 import { calculateWaterContainerBalances, calculateWaterDailyCloseTotals, calculateWaterSaleTotal, calculateWaterSalesReport, filterWaterStationRecordsByDate, getWaterMaintenanceStatus, getWaterStationInventoryItems, getWaterStationInvoiceDetails, mergeWaterStationRecords, summarizeWaterStation } from './water-station-utils.mjs';
 import { allocatePharmacyBatches, getPharmacyAvailableStock, getPharmacyPrescriptionErrors, receivePharmacyBatch, removePharmacyBatches, restorePharmacyBatchAllocations, sumPharmacyBatchStock } from './pharmacy-utils.mjs';
 import {
@@ -5736,7 +5736,7 @@ async function syncOfflineTransactions() {
 /**
  * Loads the latest transactions from the cloud collection
  */
-async function loadTransactionsFromCloud(uid, startDate = null, endDate = null, { append = false } = {}) {
+async function loadTransactionsFromCloud(uid, startDate = null, endDate = null, { append = false, background = false } = {}) {
   if (!dbFirestore) {
     console.warn("[TX_LOAD] Firestore not initialized, skipping cloud transaction load");
     return false;
@@ -5749,6 +5749,8 @@ async function loadTransactionsFromCloud(uid, startDate = null, endDate = null, 
     transactionCloudPagination.isLoading = true;
     transactionCloudPagination.loadFailed = false;
   } else {
+    dashboardSalesHistoryGeneration = null;
+    dashboardSalesHistoryLoading = false;
     generation = transactionCloudPagination.generation + 1;
     transactionCloudPagination = {
       uid,
@@ -5763,7 +5765,7 @@ async function loadTransactionsFromCloud(uid, startDate = null, endDate = null, 
     };
   }
 
-  renderTransactions();
+  if (!background) renderTransactions();
 
   try {
     const txRef = collection(dbFirestore, "users", uid, "transactions");
@@ -5839,14 +5841,22 @@ async function loadTransactionsFromCloud(uid, startDate = null, endDate = null, 
 
     console.log("[TX_LOAD] After merge/dedup:", transactions.length, "transactions in memory");
     await saveState('transactions', transactions.slice(0, 1000), { enqueueSync: false });
-    renderTransactions();
-    updateDashboard();
-    if (document.getElementById('invoicesTab')?.classList.contains('active')) {
-      renderInvoices();
+    if (!background) {
+      renderTransactions();
+      if (!transactionCloudPagination.hasMore) updateDashboard();
+      if (document.getElementById('invoicesTab')?.classList.contains('active')) {
+        renderInvoices();
+      }
     }
     if (!append && transactionCloudPagination.hasMore) {
+      setDashboardUpdating(true);
       loadAllTransactionsFromCloud(uid, generation).catch(error => {
         console.warn('[TX_LOAD] Background transaction paging failed:', error);
+        if (dashboardSalesHistoryGeneration === generation) {
+          dashboardSalesHistoryLoading = false;
+          dashboardSalesHistoryGeneration = null;
+          setDashboardUpdating(false);
+        }
       });
     }
     return true;
@@ -5857,21 +5867,48 @@ async function loadTransactionsFromCloud(uid, startDate = null, endDate = null, 
     }
     console.error("[TX_LOAD] Error loading transactions from cloud:", e.code, e.message);
     // Still attempt to render what we have locally
-    if (typeof renderTransactions === 'function') renderTransactions();
-    if (typeof updateDashboard === 'function') updateDashboard();
+    if (typeof renderTransactions === 'function' && !background) renderTransactions();
+    if (typeof updateDashboard === 'function' && !background) updateDashboard();
     return false;
   }
 }
 
 async function loadAllTransactionsFromCloud(uid, generation) {
+  dashboardSalesHistoryGeneration = generation;
+  dashboardSalesHistoryLoading = true;
+  setDashboardUpdating(true);
   while (
     transactionCloudPagination.generation === generation &&
     transactionCloudPagination.uid === uid &&
     transactionCloudPagination.hasMore
   ) {
     const page = transactionCloudPagination;
-    const loaded = await loadTransactionsFromCloud(uid, page.startDate, page.endDate, { append: true });
-    if (!loaded) return;
+    const loaded = await loadTransactionsFromCloud(uid, page.startDate, page.endDate, { append: true, background: true });
+    if (!loaded) {
+      if (dashboardSalesHistoryGeneration === generation) {
+        dashboardSalesHistoryLoading = false;
+        dashboardSalesHistoryGeneration = null;
+        setDashboardUpdating(false);
+        showActionToast('Older sales could not be loaded. Dashboard totals may be incomplete.', 'error');
+      }
+      return;
+    }
+    await yieldDashboardWork();
+  }
+
+  if (
+    transactionCloudPagination.generation === generation &&
+    transactionCloudPagination.uid === uid &&
+    !transactionCloudPagination.hasMore
+  ) {
+    dashboardSalesHistoryLoading = false;
+    dashboardSalesHistoryGeneration = null;
+    if (document.getElementById('transactionsTab')?.classList.contains('active')) renderTransactions();
+    updateDashboard();
+  } else if (dashboardSalesHistoryGeneration === generation) {
+    dashboardSalesHistoryLoading = false;
+    dashboardSalesHistoryGeneration = null;
+    setDashboardUpdating(false);
   }
 }
 
@@ -15129,6 +15166,7 @@ let monthlyRevenueChartInstance;
 let dashboardRefreshDurationMs = null;
 let dashboardNetworkLatencyMs = null;
 let dashboardNetworkProbeAt = 0;
+let dashboardNetworkProbeStatus = 'pending';
 let dashboardLastCloudSyncDurationMs = null;
 let dashboardLastCloudSyncAt = null;
 let dashboardLastCloudSyncProcessed = null;
@@ -15137,9 +15175,41 @@ let dashboardTransactionCountUid = null;
 let dashboardTransactionCountAttemptedUid = null;
 let dashboardTransactionTotalCount = null;
 let dashboardRefreshTimer = null;
+let dashboardUpdateGeneration = 0;
+let dashboardSalesHistoryLoading = false;
+let dashboardSalesHistoryGeneration = null;
 
 let dashboardDateFilterMode = 'today';
 let presenceHeartbeat = null;
+
+function yieldDashboardWork() {
+  return new Promise(resolve => setTimeout(resolve, 0));
+}
+
+function setDashboardUpdating(isUpdating) {
+  const dashboard = document.getElementById('dashboardTab');
+  const controls = dashboard?.querySelector('.dashboard-controls');
+  if (!dashboard || !controls) return;
+
+  const isBusy = isUpdating || dashboardSalesHistoryLoading;
+  if (isBusy) {
+    dashboard.setAttribute('aria-busy', 'true');
+    let status = controls.querySelector('[data-dashboard-refresh-status]');
+    if (!status) {
+      status = document.createElement('span');
+      status.dataset.dashboardRefreshStatus = 'true';
+      status.className = 'u-fs-08 u-text-muted';
+      status.setAttribute('role', 'status');
+      controls.appendChild(status);
+    }
+    status.textContent = dashboardSalesHistoryLoading
+      ? 'Loading sales history for dashboard totals…'
+      : 'Updating dashboard…';
+  } else {
+    dashboard.removeAttribute('aria-busy');
+    controls.querySelector('[data-dashboard-refresh-status]')?.remove();
+  }
+}
 
 function updateQuickFilterButtons(selected) {
   document.querySelectorAll('.dashboard-filter-buttons button').forEach(btn => {
@@ -15149,10 +15219,12 @@ function updateQuickFilterButtons(selected) {
 
 function scheduleDashboardUpdate() {
   if (dashboardRefreshTimer) window.clearTimeout(dashboardRefreshTimer);
+  const generation = ++dashboardUpdateGeneration;
+  setDashboardUpdating(true);
   dashboardRefreshTimer = window.setTimeout(() => {
     dashboardRefreshTimer = null;
-    updateDashboard();
-  }, 0);
+    updateDashboard(generation);
+  }, 25);
 }
 
 function setDashboardFilter(filter) {
@@ -15210,9 +15282,17 @@ function getDashboardDateRange() {
   return { startDate, endDate };
 }
 
-function getFilteredDashboardTransactions() {
+async function getFilteredDashboardTransactions(generation) {
   const { startDate, endDate } = getDashboardDateRange();
-  const allTx = deduplicateTransactions(getVisibleTransactions());
+  const source = Array.isArray(transactions) ? transactions : [];
+  const allTx = await deduplicateTransactionsInChunks(source, {
+    chunkSize: 400,
+    filter: isFullAccessRole() ? null : canAccessInvoice,
+    shouldCancel: () => generation !== dashboardUpdateGeneration,
+    yieldControl: yieldDashboardWork
+  });
+  if (!allTx) return null;
+
   const isDateInRange = dateValue => {
     const date = new Date(dateValue);
     if (Number.isNaN(date.getTime())) return false;
@@ -15221,7 +15301,10 @@ function getFilteredDashboardTransactions() {
     return true;
   };
 
-  return allTx.flatMap(tx => {
+  const filteredTransactions = [];
+  for (let index = 0; index < allTx.length; index += 1) {
+    if (generation !== dashboardUpdateGeneration) return null;
+    const tx = allTx[index];
     const txDate = new Date(tx.date);
     const transactionDateInRange = !Number.isNaN(txDate.getTime()) && isDateInRange(tx.date);
     const adjustments = Array.isArray(tx.adjustments) && tx.adjustments.length > 0
@@ -15229,27 +15312,42 @@ function getFilteredDashboardTransactions() {
       : (tx.lastAdjustment ? [tx.lastAdjustment] : []);
     const filteredAdjustments = adjustments.filter(adjustment => isDateInRange(adjustment.date));
 
-    if (!transactionDateInRange && filteredAdjustments.length === 0) return [];
-    const allAdjustmentTotal = adjustments.reduce((sum, adjustment) => sum + (Number(adjustment?.amount) || 0), 0);
-    const baseAmountPaid = tx.adjustmentsAppliedToAmountPaid === true
-      ? Math.max(0, (Number(tx.amountPaid) || 0) - allAdjustmentTotal)
-      : Number(tx.amountPaid) || 0;
-    return [{
-      ...tx,
-      amountPaid: transactionDateInRange ? baseAmountPaid : 0,
-      adjustmentsAppliedToAmountPaid: false,
-      adjustments: filteredAdjustments,
-      lastAdjustment: filteredAdjustments[filteredAdjustments.length - 1] || null,
-      date: transactionDateInRange ? tx.date : filteredAdjustments[0].date
-    }];
-  });
+    if (transactionDateInRange || filteredAdjustments.length > 0) {
+      const allAdjustmentTotal = adjustments.reduce((sum, adjustment) => sum + (Number(adjustment?.amount) || 0), 0);
+      const baseAmountPaid = tx.adjustmentsAppliedToAmountPaid === true
+        ? Math.max(0, (Number(tx.amountPaid) || 0) - allAdjustmentTotal)
+        : Number(tx.amountPaid) || 0;
+      filteredTransactions.push({
+        ...tx,
+        amountPaid: transactionDateInRange ? baseAmountPaid : 0,
+        adjustmentsAppliedToAmountPaid: false,
+        adjustments: filteredAdjustments,
+        lastAdjustment: filteredAdjustments[filteredAdjustments.length - 1] || null,
+        date: transactionDateInRange ? tx.date : filteredAdjustments[0].date
+      });
+    }
+
+    if ((index + 1) % 400 === 0 && index + 1 < allTx.length) await yieldDashboardWork();
+  }
+  return generation === dashboardUpdateGeneration ? filteredTransactions : null;
 }
 
-function getFilteredDashboardExpenses() {
+async function filterDashboardRecordsInChunks(records, predicate, generation) {
+  const filteredRecords = [];
+  for (let index = 0; index < records.length; index += 1) {
+    if (generation !== dashboardUpdateGeneration) return null;
+    const record = records[index];
+    if (predicate(record)) filteredRecords.push(record);
+    if ((index + 1) % 400 === 0 && index + 1 < records.length) await yieldDashboardWork();
+  }
+  return filteredRecords;
+}
+
+async function getFilteredDashboardExpenses(generation) {
   const { startDate, endDate } = getDashboardDateRange();
   const sourceExpenses = Array.isArray(expenses) ? expenses : [];
 
-  return sourceExpenses.filter(expense => {
+  return filterDashboardRecordsInChunks(sourceExpenses, expense => {
     if (!expense || typeof expense !== 'object') return false;
 
     const dateValue = expense.date
@@ -15266,77 +15364,89 @@ function getFilteredDashboardExpenses() {
     if (startDate && expenseDate < startDate) return false;
     if (endDate && expenseDate > endDate) return false;
     return true;
-  });
+  }, generation);
 }
 
 
-function getFilteredPurchaseHistory() {
+async function getFilteredPurchaseHistory(generation) {
   const { startDate, endDate } = getDashboardDateRange();
   const src = Array.isArray(purchaseHistory) ? purchaseHistory : [];
   if (!startDate && !endDate) return src;
-  return src.filter(e => {
+  return filterDashboardRecordsInChunks(src, e => {
     if (!e || !e.date) return true;
     const d = new Date(e.date);
     if (Number.isNaN(d.getTime())) return true;
     if (startDate && d < startDate) return false;
     if (endDate && d > endDate) return false;
     return true;
-  });
+  }, generation);
 }
 
-function getFilteredWastageLossHistory() {
+async function getFilteredWastageLossHistory(generation) {
   const { startDate, endDate } = getDashboardDateRange();
   const src = Array.isArray(wastageLossHistory) ? wastageLossHistory : [];
   if (!startDate && !endDate) return src;
-  return src.filter(e => {
+  return filterDashboardRecordsInChunks(src, e => {
     if (!e || !e.date) return true;
     const d = new Date(e.date);
     if (Number.isNaN(d.getTime())) return true;
     if (startDate && d < startDate) return false;
     if (endDate && d > endDate) return false;
     return true;
-  });
+  }, generation);
 }
 
-function getFilteredDashboardAdjustments(sourceTransactions = null) {
+async function getFilteredDashboardAdjustments(sourceTransactions = null, generation) {
   const { startDate, endDate } = getDashboardDateRange();
   const hasDateFilteredTransactions = Array.isArray(sourceTransactions);
   const srcTransactions = hasDateFilteredTransactions
     ? sourceTransactions
     : deduplicateTransactions(Array.isArray(transactions) ? transactions : []);
   let adjustmentList = [];
+  let processedRecords = 0;
+  const maybeYield = async () => {
+    processedRecords += 1;
+    if (processedRecords % 400 === 0) await yieldDashboardWork();
+  };
 
-  srcTransactions.forEach(tx => {
+  for (const tx of srcTransactions) {
+    if (generation !== dashboardUpdateGeneration) return null;
     const txAdjustments = Array.isArray(tx.adjustments) ? tx.adjustments.filter(Boolean) : [];
     if (txAdjustments.length === 0 && tx.lastAdjustment && typeof tx.lastAdjustment === 'object') {
       txAdjustments.push(tx.lastAdjustment);
     }
-    txAdjustments.forEach(adj => {
-      if (!adj || !adj.date) return;
-      if (hasDateFilteredTransactions) {
-        adjustmentList.push(adj);
-        return;
+    for (const adj of txAdjustments) {
+      if (adj?.date) {
+        if (hasDateFilteredTransactions) adjustmentList.push(adj);
+        else {
+          const d = new Date(adj.date);
+          if (!Number.isNaN(d.getTime()) && (!startDate || d >= startDate) && (!endDate || d <= endDate)) {
+            adjustmentList.push(adj);
+          }
+        }
       }
-      const d = new Date(adj.date);
-      if (Number.isNaN(d.getTime())) return;
-      if (startDate && d < startDate) return;
-      if (endDate && d > endDate) return;
-      adjustmentList.push(adj);
-    });
-  });
+      await maybeYield();
+      if (generation !== dashboardUpdateGeneration) return null;
+    }
+    if (txAdjustments.length === 0) await maybeYield();
+  }
 
   const srcCustomers = Array.isArray(customers) ? customers : [];
-  srcCustomers.forEach(customer => {
+  for (const customer of srcCustomers) {
+    if (generation !== dashboardUpdateGeneration) return null;
     const custAdjustments = Array.isArray(customer.adjustments) ? customer.adjustments.filter(Boolean) : [];
-    custAdjustments.forEach(adj => {
-      if (!adj || !adj.date) return;
-      const d = new Date(adj.date);
-      if (Number.isNaN(d.getTime())) return;
-      if (startDate && d < startDate) return;
-      if (endDate && d > endDate) return;
-      adjustmentList.push(adj);
-    });
-  });
+    for (const adj of custAdjustments) {
+      if (adj?.date) {
+        const d = new Date(adj.date);
+        if (!Number.isNaN(d.getTime()) && (!startDate || d >= startDate) && (!endDate || d <= endDate)) {
+          adjustmentList.push(adj);
+        }
+      }
+      await maybeYield();
+      if (generation !== dashboardUpdateGeneration) return null;
+    }
+    if (custAdjustments.length === 0) await maybeYield();
+  }
 
   return adjustmentList;
 }
@@ -15434,84 +15544,156 @@ function initializeDashboardFilters() {
   updateQuickFilterButtons('today');
 }
 
-function updateDashboard() {
+async function getDashboardChartData(sourceTransactions, sourceMenu, generation) {
+  const categoryCounts = new Map();
+  const itemSales = new Map();
+  const salesByDay = new Map();
+  const productCostByName = new Map();
+  let sellableProductCount = 0;
+  let totalStockValue = 0;
+  let totalStockQty = 0;
+  const transactionList = Array.isArray(sourceTransactions) ? sourceTransactions : [];
+  const menuList = Array.isArray(sourceMenu) ? sourceMenu : [];
+
+  for (let index = 0; index < transactionList.length; index += 1) {
+    if (generation !== dashboardUpdateGeneration) return null;
+    const transaction = transactionList[index];
+    if (Array.isArray(transaction.items)) {
+      transaction.items.forEach(item => {
+        if (!item) return;
+        itemSales.set(item.name, (itemSales.get(item.name) || 0) + (item.qty || 0));
+      });
+    }
+
+    const date = new Date(transaction.date).toLocaleDateString();
+    salesByDay.set(date, (salesByDay.get(date) || 0) + (transaction.total || 0));
+    if ((index + 1) % 400 === 0 && index + 1 < transactionList.length) await yieldDashboardWork();
+  }
+
+  for (let index = 0; index < menuList.length; index += 1) {
+    if (generation !== dashboardUpdateGeneration) return null;
+    const dish = menuList[index];
+    if (dish?.category) categoryCounts.set(dish.category, (categoryCounts.get(dish.category) || 0) + 1);
+    if (dish && !productCostByName.has(dish.name)) {
+      productCostByName.set(dish.name, Number(dish.costPrice || 0));
+    }
+    const category = typeof dish?.category === 'string' ? dish.category.trim() : '';
+    if (dish && (
+      (Array.isArray(dish.recipe) && dish.recipe.length > 0)
+      || (Number(dish.price || 0) > 0 && Boolean(category))
+    )) {
+      sellableProductCount += 1;
+    }
+    if (dish && dish.stock !== undefined) {
+      totalStockValue += dish.stock * (dish.costPrice || 0);
+      totalStockQty += Number(dish.stock || 0);
+    }
+    if ((index + 1) % 400 === 0 && index + 1 < menuList.length) await yieldDashboardWork();
+  }
+
+  return {
+    categoryCounts,
+    itemSales,
+    salesByDay,
+    productCostByName,
+    sellableProductCount,
+    totalStockValue,
+    totalStockQty
+  };
+}
+
+async function updateDashboard(generation = ++dashboardUpdateGeneration) {
   const dashboardRefreshStartedAt = performance.now();
+  setDashboardUpdating(true);
+
+  try {
   // Initialize with defaults even if data is not yet loaded
   // This ensures the dashboard always shows cards with 0 values
   if (!menu) menu = [];
   if (!transactions) transactions = [];
   if (!expenses) expenses = [];
 
-  menu = normalizeProductCatalog(Array.isArray(menu) ? menu : []);
-  const filteredTransactions = getFilteredDashboardTransactions();
-  const filteredExpenses = getFilteredDashboardExpenses();
-  const filteredDashboardAdjustments = getFilteredDashboardAdjustments(filteredTransactions);
-  const filteredPurchaseList = getFilteredPurchaseHistory();
-  const allProducts = getCanonicalProductCatalog(Array.isArray(menu) ? menu : [], { includeOnlySellable: true });
+  menu = Array.isArray(menu) ? menu : [];
+  const filteredTransactions = await getFilteredDashboardTransactions(generation);
+  if (!filteredTransactions || generation !== dashboardUpdateGeneration) return;
+  await yieldDashboardWork();
+  const chartData = await getDashboardChartData(filteredTransactions, menu, generation);
+  if (!chartData || generation !== dashboardUpdateGeneration) return;
+  const [filteredExpenses, filteredDashboardAdjustments, filteredPurchaseList, filteredWastage] = await Promise.all([
+    getFilteredDashboardExpenses(generation),
+    getFilteredDashboardAdjustments(filteredTransactions, generation),
+    getFilteredPurchaseHistory(generation),
+    getFilteredWastageLossHistory(generation)
+  ]);
+  if ([filteredExpenses, filteredDashboardAdjustments, filteredPurchaseList, filteredWastage].some(list => !list)) return;
+  await yieldDashboardWork();
+  if (generation !== dashboardUpdateGeneration) return;
+  const shouldCancelDashboardWork = () => generation !== dashboardUpdateGeneration;
+  const yieldDashboardChunk = () => yieldDashboardWork();
+  const dashboardListSummary = await summarizeDashboardListsInChunks({
+    expenses: filteredExpenses,
+    purchases: filteredPurchaseList,
+    wastage: filteredWastage,
+    adjustments: filteredDashboardAdjustments,
+    chunkSize: 400,
+    shouldCancel: shouldCancelDashboardWork,
+    yieldControl: yieldDashboardChunk
+  });
+  if (!dashboardListSummary || shouldCancelDashboardWork()) return;
+  const dashboardRevenueMetrics = await calculateDashboardRevenueMetricsInChunks({
+    transactions: filteredTransactions,
+    productCostIndex: chartData.productCostByName,
+    chunkSize: 400,
+    shouldCancel: shouldCancelDashboardWork,
+    yieldControl: yieldDashboardChunk
+  });
+  if (!dashboardRevenueMetrics || shouldCancelDashboardWork()) return;
+  const dashboardPaymentMethodTotals = await calculateDashboardPaymentMethodTotalsInChunks({
+    transactions: filteredTransactions,
+    adjustments: filteredDashboardAdjustments,
+    purchases: filteredPurchaseList,
+    chunkSize: 400,
+    shouldCancel: shouldCancelDashboardWork,
+    yieldControl: yieldDashboardChunk
+  });
+  if (!dashboardPaymentMethodTotals || shouldCancelDashboardWork()) return;
+  const invoiceSummary = await summarizeDashboardInvoicesInChunks({
+    customers: Array.isArray(customers) ? customers : [],
+    transactions: filteredTransactions,
+    chunkSize: 400,
+    shouldCancel: shouldCancelDashboardWork,
+    yieldControl: yieldDashboardChunk
+  });
+  if (!invoiceSummary || shouldCancelDashboardWork()) return;
   const categoriesForDashboard = new Set(
     normalizeCategoryList(Array.isArray(dishCategories) ? dishCategories : [])
   );
 
-  document.getElementById('menuCount').textContent = allProducts.length;
+  document.getElementById('menuCount').textContent = chartData.sellableProductCount;
   document.getElementById('uniqueCategoriesCount').textContent = categoriesForDashboard.size;
-
-  // Calculate total stock value (cost of all raw ingredients)
-  const totalStockValue = menu
-    .filter(item => item.stock !== undefined) // Filter for items with a stock property (raw ingredients)
-    .reduce((sum, item) => sum + (item.stock * (item.costPrice || 0)), 0);
-
-  const dashboardRevenueMetrics = calculateDashboardRevenueMetrics({
-    transactions: filteredTransactions,
-    menu
-  });
-  const dashboardPaymentMethodTotals = calculateDashboardPaymentMethodTotals({
-    transactions: filteredTransactions,
-    adjustments: filteredDashboardAdjustments,
-    purchases: filteredPurchaseList
-  });
 
   const totalRevenue = dashboardRevenueMetrics.totalRevenue;
   const totalCost = dashboardRevenueMetrics.totalCost;
-  const totalInvoices = buildInvoiceListItems({
-    customers: Array.isArray(customers) ? customers : [],
-    transactions: filteredTransactions
-  }).length;
-
-  const operatingExpenses = calculateTotalExpenses(filteredExpenses);
+  const totalInvoices = invoiceSummary.totalInvoices;
+  const operatingExpenses = dashboardListSummary.operatingExpenses;
   // Use date-filtered purchase list for purchaseSummary so service expense
   // and internalRevenueDeduction are scoped to the selected date range
-  const purchaseSummary = summarizePurchaseImpact(filteredPurchaseList);
+  const purchaseSummary = dashboardListSummary;
   const effectiveRevenue = totalRevenue - purchaseSummary.internalRevenueDeduction;
   const netProfit = effectiveRevenue - totalCost - operatingExpenses;
   const totalExpenseCardAmount = purchaseSummary.totalPurchases + operatingExpenses;
   const profitMargin = effectiveRevenue > 0 ? ((effectiveRevenue - totalCost - operatingExpenses) / effectiveRevenue) * 100 : 0;
   const totalBills = filteredTransactions.length;
-  const debtSummary = summarizeDebtInvoices({
-    customers: Array.isArray(customers) ? customers : [],
-    transactions: filteredTransactions
-  });
-  const outstandingDebt = debtSummary.outstandingDebt;
-  const pendingInvoices = debtSummary.pendingInvoices;
+  const outstandingDebt = invoiceSummary.outstandingDebt;
+  const pendingInvoices = invoiceSummary.pendingInvoices;
   const totalPurchases = purchaseSummary.totalPurchases;
   const totalServiceExpense = purchaseSummary.serviceExpense;
-  // Use date-filtered wastage/purchase for dashboard cards
-  const filteredWastage = getFilteredWastageLossHistory();
-  const totalWastageLoss = calculateTotalWastageLoss(filteredWastage);
-  const filteredPurchasesTotal = filteredPurchaseList.reduce((sum, e) => {
-    return sum + Number(e.purchaseAmount ?? e.amount ?? e.cost ?? e.totalCost ?? e.total ?? e.value ?? 0);
-  }, 0);
+  const totalWastageLoss = dashboardListSummary.totalWastageLoss;
+  const filteredPurchasesTotal = dashboardListSummary.filteredPurchasesTotal;
   const stockValueIncrease = purchaseSummary.stockValueIncrease;
-  const effectiveStockValue = totalStockValue + stockValueIncrease;
-
-  // Total stock quantity (sum of all inventory item stock units)
-  const totalStockQty = (Array.isArray(menu) ? menu : [])
-    .filter(item => item && item.stock !== undefined)
-    .reduce((sum, item) => sum + Number(item.stock || 0), 0);
-
-  // Adjusted Amounts = total of debt/payment adjustments within the selected dashboard date range
-  const adjustedAmounts = filteredDashboardAdjustments.reduce((sum, adj) => {
-    return sum + Number(adj.amount || 0);
-  }, 0);
+  const effectiveStockValue = chartData.totalStockValue + stockValueIncrease;
+  const totalStockQty = chartData.totalStockQty;
+  const adjustedAmounts = dashboardListSummary.adjustedAmounts;
 
   // Always update dashboard cards (even with 0 values)
   document.getElementById('stockValue').textContent = formatCurrency(effectiveStockValue);
@@ -15541,15 +15723,22 @@ function updateDashboard() {
 
   // Render charts - they will show empty/zero state if no data
   try {
-    renderDashboardChart();
-    renderBestSellingItemsChart(filteredTransactions);
-    renderDailySalesChart(filteredTransactions);
+    renderDashboardChart(chartData.categoryCounts);
+    renderBestSellingItemsChart(filteredTransactions, chartData.itemSales);
+    renderDailySalesChart(filteredTransactions, chartData.salesByDay);
   } catch (error) {
     console.error('Error rendering dashboard charts:', error);
   }
 
+  } catch (error) {
+    console.error('[DASHBOARD] Update failed:', error);
+  } finally {
+    if (generation === dashboardUpdateGeneration) {
   dashboardRefreshDurationMs = performance.now() - dashboardRefreshStartedAt;
   updateDashboardHealthCards();
+      setDashboardUpdating(false);
+    }
+  }
 }
 
 function setDashboardHealthMeter(cardId, scoreId, gradeId, score, label) {
@@ -15577,9 +15766,19 @@ function setDashboardHealthMeter(cardId, scoreId, gradeId, score, label) {
 }
 
 function measureDashboardNetworkLatency() {
-  if (window.location.hostname.endsWith('.github.dev')) return;
-  if (!navigator.onLine || Date.now() - dashboardNetworkProbeAt < 60000) return;
+  if (window.location.hostname.endsWith('.github.dev')) {
+    dashboardNetworkProbeStatus = 'not-supported';
+    dashboardNetworkLatencyMs = null;
+    return;
+  }
+  if (!navigator.onLine) {
+    dashboardNetworkProbeStatus = 'unavailable';
+    dashboardNetworkLatencyMs = null;
+    return;
+  }
+  if (Date.now() - dashboardNetworkProbeAt < 60000) return;
   dashboardNetworkProbeAt = Date.now();
+  dashboardNetworkProbeStatus = 'measuring';
   const probeId = dashboardNetworkProbeAt;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 5000);
@@ -15591,9 +15790,15 @@ function measureDashboardNetworkLatency() {
     signal: controller.signal
   }).then(response => {
     if (!response.ok) throw new Error(`Network probe returned ${response.status}`);
-    if (dashboardNetworkProbeAt === probeId) dashboardNetworkLatencyMs = performance.now() - startedAt;
+    if (dashboardNetworkProbeAt === probeId) {
+      dashboardNetworkLatencyMs = performance.now() - startedAt;
+      dashboardNetworkProbeStatus = 'measured';
+    }
   }).catch(() => {
-    if (dashboardNetworkProbeAt === probeId) dashboardNetworkLatencyMs = null;
+    if (dashboardNetworkProbeAt === probeId) {
+      dashboardNetworkLatencyMs = null;
+      dashboardNetworkProbeStatus = 'unavailable';
+    }
   }).finally(() => {
     clearTimeout(timeout);
     if (dashboardNetworkProbeAt === probeId) updateDashboardHealthCards();
@@ -15603,6 +15808,7 @@ function measureDashboardNetworkLatency() {
 function refreshDashboardNetworkHealth() {
   dashboardNetworkProbeAt = 0;
   dashboardNetworkLatencyMs = null;
+  dashboardNetworkProbeStatus = navigator.onLine ? 'pending' : 'unavailable';
   updateDashboardHealthCards();
 }
 
@@ -15629,6 +15835,8 @@ function loadDashboardTransactionTotalCount(uid) {
 }
 
 function updateDashboardHealthCards() {
+  measureDashboardNetworkLatency();
+
   const cpuThreads = Number(navigator.hardwareConcurrency) || null;
   const memoryGb = Number(navigator.deviceMemory) || null;
   const capabilityScores = [];
@@ -15668,8 +15876,12 @@ function updateDashboardHealthCards() {
   const uplinkEl = document.getElementById('networkHealthUplink');
   if (uplinkEl) uplinkEl.textContent = 'Not exposed by browser';
   document.getElementById('networkHealthLatency').textContent = Number.isFinite(dashboardNetworkLatencyMs)
-    ? `${Math.round(dashboardNetworkLatencyMs)} ms to YoShop endpoint`
-    : online ? 'Measuring YoShop endpoint' : 'Unavailable';
+    ? `${Math.round(dashboardNetworkLatencyMs)} ms response`
+    : dashboardNetworkProbeStatus === 'not-supported'
+      ? 'Not measured in this preview'
+      : dashboardNetworkProbeStatus === 'unavailable'
+        ? 'Probe unavailable'
+        : online ? 'Measuring YoShop endpoint' : 'Unavailable';
   const syncEl = document.getElementById('networkHealthSync');
   if (syncEl) {
     if (isSyncing) {
@@ -15716,7 +15928,6 @@ function updateDashboardHealthCards() {
     : null;
   document.getElementById('appHealthRows').textContent = `${loadedRows.toLocaleString()} / ${Number.isFinite(totalRows) ? totalRows.toLocaleString() : '…'}`;
 
-  measureDashboardNetworkLatency();
 }
 
 window.addEventListener('online', () => {
@@ -15858,18 +16069,20 @@ window.renderSupplierList = renderSupplierList;
 window.renderStockListTable = renderStockListTable;
 window.setStockTableFilter = setStockTableFilter;
 
-function renderBestSellingItemsChart(sourceTransactions = transactions) {
+function renderBestSellingItemsChart(sourceTransactions = transactions, aggregatedItemSales = null) {
   if (typeof Chart === 'undefined') return;
   const ctx = document.getElementById('bestSellingItemsChart').getContext('2d');
 
-  const itemSales = (sourceTransactions && sourceTransactions.length > 0)
-    ? sourceTransactions.flatMap(t => t.items || []).reduce((acc, item) => {
-      acc[item.name] = (acc[item.name] || 0) + (item.qty || 0);
-      return acc;
-    }, {})
-    : {};
+  const itemSales = aggregatedItemSales instanceof Map
+    ? aggregatedItemSales
+    : (sourceTransactions || []).reduce((sales, transaction) => {
+      (transaction.items || []).forEach(item => {
+        if (item) sales.set(item.name, (sales.get(item.name) || 0) + (item.qty || 0));
+      });
+      return sales;
+    }, new Map());
 
-  const sortedItems = Object.entries(itemSales).sort(([, a], [, b]) => b - a).slice(0, 5);
+  const sortedItems = [...itemSales.entries()].sort(([, a], [, b]) => b - a).slice(0, 5);
   const labels = sortedItems.map(([name]) => name);
   const data = sortedItems.map(([, qty]) => qty);
 
@@ -16079,21 +16292,21 @@ function renderMonthlyRevenueChart(data) {
   });
 }
 
-function renderDailySalesChart(sourceTransactions = transactions) {
+function renderDailySalesChart(sourceTransactions = transactions, aggregatedSalesByDay = null) {
   if (typeof Chart === 'undefined') return;
   const ctx = document.getElementById('dailySalesChart').getContext('2d');
 
   // Safely handle empty transactions
-  const salesByDay = (sourceTransactions && sourceTransactions.length > 0)
-    ? sourceTransactions.reduce((acc, t) => {
-      const date = new Date(t.date).toLocaleDateString();
-      acc[date] = (acc[date] || 0) + (t.total || 0);
-      return acc;
-    }, {})
-    : {};
+  const salesByDay = aggregatedSalesByDay instanceof Map
+    ? aggregatedSalesByDay
+    : (sourceTransactions || []).reduce((sales, transaction) => {
+      const date = new Date(transaction.date).toLocaleDateString();
+      sales.set(date, (sales.get(date) || 0) + (transaction.total || 0));
+      return sales;
+    }, new Map());
 
-  const labels = Object.keys(salesByDay).reverse();
-  const data = Object.values(salesByDay).reverse();
+  const labels = [...salesByDay.keys()].reverse();
+  const data = [...salesByDay.values()].reverse();
 
   if (dailySalesChartInstance) {
     dailySalesChartInstance.destroy();
@@ -16137,23 +16350,21 @@ function renderDailySalesChart(sourceTransactions = transactions) {
     }
   });
 }
-function renderDashboardChart() {
+function renderDashboardChart(aggregatedCategoryCounts = null) {
   if (typeof Chart === 'undefined') return;
   const ctx = document.getElementById('categoryChart').getContext('2d');
 
   // Only count items that have a category assigned.
   // Safely handle when menu is empty or not initialized
-  const categoryCounts = (menu && menu.length > 0)
-    ? menu.filter(dish => dish.category).reduce((acc, dish) => {
-      if (dish.category) {
-        acc[dish.category] = (acc[dish.category] || 0) + 1;
-      }
-      return acc;
-    }, {})
-    : {};
+  const categoryCounts = aggregatedCategoryCounts instanceof Map
+    ? aggregatedCategoryCounts
+    : (menu || []).reduce((counts, dish) => {
+      if (dish?.category) counts.set(dish.category, (counts.get(dish.category) || 0) + 1);
+      return counts;
+    }, new Map());
 
-  const labels = Object.keys(categoryCounts);
-  const data = Object.values(categoryCounts);
+  const labels = [...categoryCounts.keys()];
+  const data = [...categoryCounts.values()];
 
   if (categoryChartInstance) {
     categoryChartInstance.destroy();
@@ -23777,12 +23988,7 @@ async function syncProductChangesInPages(uid, generation, cursor) {
   }
 
   if (generation === productSyncGeneration) {
-    renderMenu();
-    renderDishesTable();
-    renderStockListTable();
-    renderInventoryReport();
-    populateCategoryFilter();
-    updateDashboard();
+    refreshCurrentView();
   }
 }
 
@@ -23804,20 +24010,19 @@ async function hydrateProductsInPages(uid, generation) {
       return normalizeCloudProductRecord(data, productDoc.id, updatedAt);
     });
     menu = mergeRemoteProducts(menu, remoteRecords);
-    renderMenu();
-    renderDishesTable();
-    renderStockListTable();
-    renderInventoryReport();
-    populateCategoryFilter();
     await saveState('menu', menu, {enqueueSync: false});
+    if (document.getElementById('menuTab')?.classList.contains('active')) {
+      renderMenu();
+    }
     lastDocument = page.docs[page.docs.length - 1] || lastDocument;
     if (page.size < PRODUCT_CLOUD_PAGE_SIZE) break;
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await yieldDashboardWork();
   }
 
   if (generation === productSyncGeneration) {
     await localRepository.setMetadata(hydratedKey, new Date().toISOString());
-    updateDashboard();
+    populateCategoryFilter();
+    refreshCurrentView();
   }
 }
 
@@ -23843,12 +24048,7 @@ async function applyLiveProductSnapshot(snapshot, generation) {
   if (removedIds.size > 0) {
     menu = menu.filter(product => !removedIds.has(String(getEnterpriseRecordId(product))));
   }
-  renderMenu();
-  renderDishesTable();
-  renderStockListTable();
-  renderInventoryReport();
-  populateCategoryFilter();
-  updateDashboard();
+  refreshCurrentView();
   await saveState('menu', menu, {enqueueSync: false});
 }
 

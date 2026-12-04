@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { buildInvoiceListItems, mergeTransactionsPreservingDuplicates, deduplicateTransactions, getTransactionDuplicateKey, summarizeDebtInvoices, filterInvoiceRowsByStatus, filterInvoiceRowsBySalesBy, filterInvoiceRowsBySearch, calculateTotalExpenses, calculateTotalWastageLoss, calculatePurchaseAmount, summarizePurchaseImpact, calculateDashboardRevenueMetrics, calculateInvoicePaymentSummary, calculateDashboardPaymentMethodTotals, calculateInternalFundsAvailability, reverseLastInvoiceAdjustment, INVOICE_ROWS_PER_PAGE, paginateInvoiceItems, calculateInvoiceItemQuantityDeltas, retainTransactionsOutsideDateRange, getTransactionsForCustomer, calculateCustomerTotalPaid, reconcileCustomerTransactionReferences, isInvoiceVisibleToStaff } from '../invoice-utils.mjs';
+import { buildInvoiceListItems, mergeTransactionsPreservingDuplicates, deduplicateTransactions, deduplicateTransactionsInChunks, getTransactionDuplicateKey, summarizeDebtInvoices, summarizeDashboardInvoicesInChunks, summarizeDashboardListsInChunks, filterInvoiceRowsByStatus, filterInvoiceRowsBySalesBy, filterInvoiceRowsBySearch, calculateTotalExpenses, calculateTotalWastageLoss, calculatePurchaseAmount, summarizePurchaseImpact, calculateDashboardRevenueMetrics, calculateDashboardRevenueMetricsInChunks, calculateInvoicePaymentSummary, calculateDashboardPaymentMethodTotals, calculateDashboardPaymentMethodTotalsInChunks, calculateInternalFundsAvailability, reverseLastInvoiceAdjustment, INVOICE_ROWS_PER_PAGE, paginateInvoiceItems, calculateInvoiceItemQuantityDeltas, retainTransactionsOutsideDateRange, getTransactionsForCustomer, calculateCustomerTotalPaid, reconcileCustomerTransactionReferences, isInvoiceVisibleToStaff } from '../invoice-utils.mjs';
 
 test('invoice visibility restrictions match staff identifiers and preserve admin access', () => {
   const invoice = { hiddenFromStaffIds: ['staff-1'] };
@@ -128,7 +128,9 @@ test('tenant sales load all cloud cursor pages and render only expanded rows', (
   assert.match(appSource, /const TRANSACTION_CLOUD_PAGE_SIZE = 200/);
   assert.match(appSource, /startAfter\(transactionCloudPagination\.lastDocument\)/);
   assert.match(appSource, /constraints\.push\(limit\(TRANSACTION_CLOUD_PAGE_SIZE\)\)/);
-  assert.match(appSource, /if \(!append && transactionCloudPagination\.hasMore\)\s*\{\s*loadAllTransactionsFromCloud\(uid, generation\)/);
+  assert.match(appSource, /if \(!append && transactionCloudPagination\.hasMore\)\s*\{\s*setDashboardUpdating\(true\);\s*loadAllTransactionsFromCloud\(uid, generation\)/);
+  assert.match(appSource, /loadTransactionsFromCloud\(uid, page\.startDate, page\.endDate, \{ append: true, background: true \}\)/);
+  assert.match(appSource, /if \(!background\) \{\s*renderTransactions\(\);\s*if \(!transactionCloudPagination\.hasMore\) updateDashboard\(\);/);
   assert.match(appSource, /async function loadAllTransactionsFromCloud\(uid, generation\)/);
   assert.match(appSource, /sourceArray\.slice\(0, transactionVisibleRowCount\)/);
 });
@@ -153,6 +155,18 @@ test('large product catalogs render in pages and precompute cart quantities once
   assert.match(appSource, /const PRODUCT_RENDER_PAGE_SIZE = 100/);
   assert.match(appSource, /productsForTable\.slice\(0, productTableVisibleRowCount\)/);
   assert.match(appSource, /totalInCartsByProduct\.set\(/);
+});
+
+test('dashboard calculations yield and cancel stale work while aggregating chart data in batches', () => {
+  const appSource = fs.readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+
+  assert.match(appSource, /async function getFilteredDashboardTransactions\(generation\)/);
+  assert.match(appSource, /deduplicateTransactionsInChunks\(source, \{[\s\S]*?shouldCancel: \(\) => generation !== dashboardUpdateGeneration/);
+  assert.match(appSource, /async function getDashboardChartData\(sourceTransactions, sourceMenu, generation\)/);
+  assert.match(appSource, /async function updateDashboard\(generation = \+\+dashboardUpdateGeneration\)/);
+  assert.match(appSource, /calculateDashboardRevenueMetricsInChunks\(/);
+  assert.match(appSource, /calculateDashboardPaymentMethodTotalsInChunks\(/);
+  assert.match(appSource, /summarizeDashboardInvoicesInChunks\(/);
 });
 
 test('Shop paginates the filtered product catalog and exposes page-size controls', () => {
@@ -209,6 +223,12 @@ test('product cloud sync hydrates in pages and uses a bounded realtime change fe
   assert.match(appSource, /collectionConfigs\.filter\(config => config\.collectionName !== 'products'\)/);
   assert.match(appSource, /limit\(PRODUCT_CLOUD_PAGE_SIZE\)/);
   assert.match(appSource, /enqueueSync: false,[\s\S]*?saveState\('activeOrders'/);
+  const productHydration = appSource.slice(
+    appSource.indexOf('async function hydrateProductsInPages'),
+    appSource.indexOf('async function applyLiveProductSnapshot')
+  );
+  assert.match(productHydration, /document\.getElementById\('menuTab'\)\?\.classList\.contains\('active'\)/);
+  assert.doesNotMatch(productHydration, /renderDishesTable\(\)|renderStockListTable\(\)|renderInventoryReport\(\)/);
   assert.ok(Array.isArray(indexConfig.indexes));
 });
 
@@ -637,6 +657,45 @@ test('calculateDashboardRevenueMetrics includes adjustments in settled revenue o
   assert.equal(summary.totalRevenue, 100000);
 });
 
+test('chunked dashboard revenue metrics match synchronous totals and stop when cancelled', async () => {
+  const options = {
+    menu: [{ name: 'Coffee', costPrice: 3 }],
+    transactions: [
+      { total: 20, amountPaid: 10, items: [{ name: 'Coffee', qty: 2 }] },
+      { total: 15, amountPaid: 15, items: [{ name: 'Coffee', qty: 1 }] }
+    ]
+  };
+  let yields = 0;
+  const summary = await calculateDashboardRevenueMetricsInChunks({
+    ...options,
+    chunkSize: 1,
+    yieldControl: async () => { yields += 1; }
+  });
+
+  assert.deepEqual(summary, calculateDashboardRevenueMetrics(options));
+  assert.ok(yields > 0);
+  assert.equal(await calculateDashboardRevenueMetricsInChunks({
+    ...options,
+    shouldCancel: () => true
+  }), null);
+});
+
+test('dashboard revenue metrics resolve product costs from an index and keep the first matching product', () => {
+  const summary = calculateDashboardRevenueMetrics({
+    menu: [
+      { name: 'Coffee', costPrice: 3 },
+      { name: 'Coffee', costPrice: 9 }
+    ],
+    transactions: [{
+      total: 20,
+      amountPaid: 20,
+      items: [{ name: 'Coffee', qty: 2 }]
+    }]
+  });
+
+  assert.equal(summary.totalCost, 6);
+});
+
 test('calculateDashboardPaymentMethodTotals separates cash and digital collections using settled payment data', () => {
   const summary = calculateDashboardPaymentMethodTotals({
     transactions: [
@@ -773,6 +832,81 @@ test('calculateDashboardPaymentMethodTotals includes filtered customer adjustmen
 
   assert.equal(summary.cash, 100);
   assert.equal(summary.digital, 0);
+});
+
+test('chunked dashboard payment totals match synchronous totals and cancel stale work', async () => {
+  const options = {
+    transactions: [
+      { total: 120, amountPaid: 70, paymentMethod: 'Cash' },
+      { total: 40, amountPaid: 40, paymentMethod: 'Cash' }
+    ],
+    adjustments: [{ id: 'receipt-1', amount: 50, method: 'Mobile Money' }],
+    purchases: [{ purchaseSource: 'internal', paymentMethod: 'Cash', purchaseAmount: 20 }]
+  };
+  let yields = 0;
+  const summary = await calculateDashboardPaymentMethodTotalsInChunks({
+    ...options,
+    chunkSize: 1,
+    yieldControl: async () => { yields += 1; }
+  });
+
+  assert.deepEqual(summary, calculateDashboardPaymentMethodTotals(options));
+  assert.ok(yields > 0);
+  assert.equal(await calculateDashboardPaymentMethodTotalsInChunks({
+    ...options,
+    shouldCancel: () => true
+  }), null);
+});
+
+test('chunked dashboard invoice and list summaries preserve dashboard totals', async () => {
+  const customers = [{ id: 'customer-1', name: 'Morgan' }];
+  const transactions = [
+    { customerId: 'customer-1', total: 100, amountPaid: 60 },
+    { customerId: 'customer-1', total: 50, amountPaid: 50 }
+  ];
+  const expectedDebt = summarizeDebtInvoices({
+    customers,
+    transactions,
+    invoiceRows: buildInvoiceListItems({ customers, transactions })
+  });
+  const invoiceSummary = await summarizeDashboardInvoicesInChunks({
+    customers,
+    transactions,
+    chunkSize: 1,
+    yieldControl: async () => {}
+  });
+  const listSummary = await summarizeDashboardListsInChunks({
+    expenses: [{ amount: 30 }],
+    purchases: [
+      { amount: 20, purchaseSource: 'internal', purchaseType: 'stock' },
+      { purchaseAmount: 5, purchaseSource: 'external', purchaseType: 'service' }
+    ],
+    wastage: [{ cost: 4 }],
+    adjustments: [{ amount: 7 }],
+    chunkSize: 1,
+    yieldControl: async () => {}
+  });
+
+  assert.deepEqual(invoiceSummary, {
+    totalInvoices: expectedDebt.invoiceRows.length,
+    outstandingDebt: expectedDebt.outstandingDebt,
+    pendingInvoices: expectedDebt.pendingInvoices
+  });
+  assert.deepEqual(listSummary, {
+    operatingExpenses: 30,
+    totalPurchases: 25,
+    internalRevenueDeduction: 20,
+    serviceExpense: 5,
+    stockValueIncrease: 20,
+    totalWastageLoss: 4,
+    filteredPurchasesTotal: 25,
+    adjustedAmounts: 7
+  });
+  assert.equal(await summarizeDashboardInvoicesInChunks({
+    customers,
+    transactions,
+    shouldCancel: () => true
+  }), null);
 });
 
 test('summarizePurchaseImpact separates purchase totals, internal deductions, stock value impact, and service expense', () => {
@@ -1198,4 +1332,35 @@ test('deduplicateTransactions removes repeated sales while preserving the latest
   assert.equal(deduped[0].duplicateCount, 0);
   assert.equal(deduped[1].invoiceNumber, 'INV-001');
   assert.equal(deduped[1].duplicateCount, 1);
+});
+
+test('deduplicateTransactionsInChunks matches synchronous results and yields between batches', async () => {
+  const transactions = Array.from({ length: 5 }, (_, index) => ({
+    id: `tx-${Math.floor(index / 2)}`,
+    date: new Date(2024, 0, index + 1).toISOString(),
+    total: index
+  }));
+  let yields = 0;
+
+  const chunked = await deduplicateTransactionsInChunks(transactions, {
+    chunkSize: 2,
+    yieldControl: async () => { yields += 1; }
+  });
+
+  assert.deepEqual(chunked, deduplicateTransactions(transactions));
+  assert.equal(yields, 2);
+});
+
+test('deduplicateTransactionsInChunks stops when its caller cancels the work', async () => {
+  let cancelled = false;
+  const result = await deduplicateTransactionsInChunks(
+    Array.from({ length: 10 }, (_, index) => ({ id: `tx-${index}`, date: '2024-01-01' })),
+    {
+      chunkSize: 2,
+      shouldCancel: () => cancelled,
+      yieldControl: async () => { cancelled = true; }
+    }
+  );
+
+  assert.equal(result, null);
 });

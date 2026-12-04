@@ -14,7 +14,7 @@ export function estimateNetworkQuality({ online = true, effectiveType, downlink 
 
   const parsedDownlink = Number(downlink);
   if (Number.isFinite(parsedDownlink) && parsedDownlink > 0) {
-    estimates.push(Math.min(100, Math.round(parsedDownlink * 10)));
+    estimates.push(Math.min(100, Math.round(parsedDownlink * 20)));
   }
 
   return estimates.length

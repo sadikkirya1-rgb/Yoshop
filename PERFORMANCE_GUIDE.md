@@ -36,23 +36,22 @@ requestCache.size        // Number of cached queries
 healthMetrics.firebaseCalls    // Total API calls
 ```
 
-### 2. Pagination System (25 shops/page)
+### 2. Paginated Rendering and Shop Directory Limits
 
-**What it does:**
-- Displays first 25 shops initially
-- Lazy-loads remaining shops on "Show More" click
-- Prevents rendering 100+ DOM elements at once
+- Product menus and transaction tables render a bounded number of rows at once.
+- The shop-admin directory still reads the full users collection and each shop profile; its table only hides rows after fetching them. This is not server-side pagination and remains a scaling limit for app-admin views.
+- Transaction history starts with a cloud page of up to 200 records. Remaining pages are fetched in the background so the app can finish loading the dashboard totals; background pages avoid repeatedly rendering hidden sections.
 
-**Impact:**
-- Faster initial render: 500ms → 100ms
-- Lower memory usage: 200MB → 60MB
-- Smoother scrolling and interactions
+Visible-row pagination reduces DOM work, but does not by itself limit the amount of data downloaded or held in memory.
 
 ### Transaction History and Settings Updates
 
 - The transaction history loads the newest cloud page first (200 records maximum).
-  Older cloud pages are fetched when the user selects **Load older sales** instead
-  of being downloaded all at once in the background.
+  Remaining pages are fetched in the background when needed for complete dashboard
+  totals. While those pages load, the dashboard announces that its totals are
+  updating; background pages do not trigger a full dashboard and table render each
+  time. The **Load older sales** control remains available for explicit paging and
+  recovery.
 - In the default mode, settings are written to the local repository independently
   from large business collections, then queued immediately for cloud sync. This
   avoids re-saving and mirroring every entity when only settings change. Cloud-only
@@ -62,6 +61,16 @@ healthMetrics.firebaseCalls    // Total API calls
 - Loading a shop from local storage refreshes only the active section rather than
   rendering every hidden section first. Other sections render when opened, avoiding
   duplicate table and report work during login and background data refreshes.
+- Dashboard date-filter work yields between transaction batches and cancels an
+  obsolete calculation when a newer filter is selected. Dashboard chart data is
+  aggregated in batches, and product-cost/customer lookups use indexes rather than
+  repeated linear searches. Revenue, payment, invoice/debt, expense, purchase, and
+  wastage summaries also yield between batches, so date-filter and background
+  refresh work gives navigation and other input opportunities to run.
+- This keeps the browser responsive during calculations but does not reduce the
+  amount of historical data downloaded or retained: complete dashboard totals
+  still require the transaction history. Server-side summaries and measured
+  large-shop load benchmarks remain future work.
 
 ### 3. Real-Time Sync Debouncing (200ms)
 
@@ -114,9 +123,13 @@ healthMetrics.firebaseCalls    // Total API calls
 - The dashboard's connection-quality percentage uses only the browser's
   optional `effectiveType` and estimated downlink. High response time no longer
   gets misreported as zero bandwidth; when the browser exposes no estimate, the
-  card shows `N/A`.
+  card shows `N/A`. The estimated downlink is normalized against 5 Mbps before
+  combining it with the effective network type, so moderate 4G estimates are not
+  disproportionately scored as weak.
 - The app endpoint response time and the measured duration/items from the latest
   cloud sync are shown separately from the browser's network estimate.
+- Endpoint probes skipped in GitHub preview hosts are labeled as not measured,
+  and failed probes are labeled unavailable instead of remaining at `Measuring`.
 - Browser APIs do not expose a reliable universal upload-speed measurement.
   YoShop therefore shows upload rate as unavailable rather than generating a
   misleading number. The displayed downlink is a browser estimate, not a

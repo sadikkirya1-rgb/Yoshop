@@ -129,11 +129,12 @@ test('service worker falls back to the cached app page when navigation is slow',
   assert.equal(networkRequested, true);
 });
 
-test('dashboard network health probe skips GitHub preview tunnels', () => {
+test('dashboard network health reports when GitHub preview probes are unsupported', () => {
   const appSource = fs.readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   const probeStart = appSource.indexOf('function measureDashboardNetworkLatency()');
   const probeEnd = appSource.indexOf('\nfunction refreshDashboardNetworkHealth()', probeStart);
   const probeSource = appSource.slice(probeStart, probeEnd);
 
-  assert.match(probeSource, /if \(window\.location\.hostname\.endsWith\('\.github\.dev'\)\) return;/);
+  assert.match(probeSource, /if \(window\.location\.hostname\.endsWith\('\.github\.dev'\)\) \{[\s\S]*dashboardNetworkProbeStatus = 'not-supported'/);
+  assert.match(appSource, /'Not measured in this preview'/);
 });

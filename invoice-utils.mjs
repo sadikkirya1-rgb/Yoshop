@@ -90,6 +90,42 @@ function findMatchingCustomer(customer, transaction, customers = []) {
     : null;
 }
 
+function createCustomerIndexes(customers = []) {
+  const customerById = new Map();
+  const customerByName = new Map();
+
+  (Array.isArray(customers) ? customers : []).forEach(customer => {
+    if (!customer || typeof customer !== 'object') return;
+
+    if (customer.id) {
+      const id = String(customer.id);
+      if (!customerById.has(id)) customerById.set(id, customer);
+    }
+
+    const name = normalizeCustomerName(customer.name);
+    if (!name) return;
+    const entry = customerByName.get(name);
+    if (entry) {
+      entry.count += 1;
+    } else {
+      customerByName.set(name, { customer, count: 1 });
+    }
+  });
+
+  return {
+    find(transaction = {}) {
+      const customerId = transaction.customerId || transaction.customer?.id;
+      if (customerId) return customerById.get(String(customerId)) || null;
+
+      const name = normalizeCustomerName(
+        transaction.customerNameReal || transaction.customer?.name || transaction.customerName
+      );
+      const entry = name ? customerByName.get(name) : null;
+      return entry?.count === 1 ? entry.customer : null;
+    }
+  };
+}
+
 export function getTransactionsForCustomer(customer, customers = [], transactions = []) {
   const customerList = Array.isArray(customers) ? customers : [];
   const transactionList = Array.isArray(transactions) ? transactions : [];
@@ -303,13 +339,12 @@ function getTransactionMatchKeys(transaction = {}) {
   return keys;
 }
 
-export function deduplicateTransactions(transactions = []) {
-  const source = Array.isArray(transactions) ? transactions : [];
+function createTransactionDeduplicator() {
   const deduped = [];
   const indexByMatchKey = new Map();
   const matchKeysByIndex = [];
 
-  source.forEach(transaction => {
+  const add = transaction => {
     if (!transaction || typeof transaction !== 'object') return;
 
     const matchKeys = getTransactionMatchKeys(transaction);
@@ -352,37 +387,62 @@ export function deduplicateTransactions(transactions = []) {
         indexByMatchKey.set(key, existingIndex);
       }
     });
-  });
+  };
 
-  return deduped.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  return {
+    add,
+    finish() {
+      return deduped.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    }
+  };
+}
+
+export function deduplicateTransactions(transactions = []) {
+  const source = Array.isArray(transactions) ? transactions : [];
+  const deduplicator = createTransactionDeduplicator();
+  source.forEach(deduplicator.add);
+  return deduplicator.finish();
+}
+
+export async function deduplicateTransactionsInChunks(transactions = [], options = {}) {
+  const source = Array.isArray(transactions) ? transactions : [];
+  const chunkSize = Math.max(1, Math.floor(Number(options.chunkSize) || 500));
+  const shouldCancel = typeof options.shouldCancel === 'function' ? options.shouldCancel : () => false;
+  const includeTransaction = typeof options.filter === 'function' ? options.filter : () => true;
+  const yieldControl = typeof options.yieldControl === 'function'
+    ? options.yieldControl
+    : () => new Promise(resolve => setTimeout(resolve, 0));
+  const deduplicator = createTransactionDeduplicator();
+
+  for (let index = 0; index < source.length; index += 1) {
+    if (shouldCancel()) return null;
+    if (includeTransaction(source[index])) deduplicator.add(source[index]);
+    if ((index + 1) % chunkSize === 0 && index + 1 < source.length) {
+      await yieldControl();
+    }
+  }
+
+  if (shouldCancel()) return null;
+  return deduplicator.finish();
 }
 
 export function mergeTransactionsPreservingDuplicates(existingTransactions = [], incomingTransactions = []) {
   const merged = [];
-  const allTransactions = [
-    ...(Array.isArray(existingTransactions) ? existingTransactions : []),
-    ...(Array.isArray(incomingTransactions) ? incomingTransactions : [])
-  ];
-
-  allTransactions.forEach(transaction => {
+  const indexByMatchKey = new Map();
+  const mergeTransaction = transaction => {
     if (!transaction || !transaction.date) return;
-
     const transactionMatchKeys = getTransactionMatchKeys(transaction);
-    const existingIndex = merged.findIndex(existing => {
-      if (!existing || !existing.date) return false;
-
-      const existingMatchKeys = getTransactionMatchKeys(existing);
-      const hasSharedKey = transactionMatchKeys.some(key => existingMatchKeys.includes(key));
-      if (hasSharedKey) {
-        return true;
+    let existingIndex = -1;
+    transactionMatchKeys.forEach(key => {
+      const candidateIndex = indexByMatchKey.get(key);
+      if (candidateIndex !== undefined && (existingIndex < 0 || candidateIndex < existingIndex)) {
+        existingIndex = candidateIndex;
       }
-
-      const sameId = Boolean(existing.id && transaction.id && existing.id === transaction.id);
-      return sameId;
     });
 
     if (existingIndex >= 0) {
       const existingRecord = merged[existingIndex];
+      const previousMatchKeys = new Set(getTransactionMatchKeys(existingRecord));
       const currentVersion = Number(transaction.version || 0);
       const existingVersion = Number(existingRecord.version || 0);
       const currentTime = Number(new Date(transaction.updatedAt || transaction.date || 0).getTime());
@@ -392,10 +452,30 @@ export function mergeTransactionsPreservingDuplicates(existingTransactions = [],
       merged[existingIndex] = shouldReplace
         ? { ...existingRecord, ...transaction }
         : { ...transaction, ...existingRecord };
+      const mergedMatchKeys = getTransactionMatchKeys(merged[existingIndex]);
+      const mergedMatchKeySet = new Set(mergedMatchKeys);
+      previousMatchKeys.forEach(key => {
+        if (!mergedMatchKeySet.has(key) && indexByMatchKey.get(key) === existingIndex) {
+          indexByMatchKey.delete(key);
+        }
+      });
+      mergedMatchKeys.forEach(key => {
+        const mappedIndex = indexByMatchKey.get(key);
+        if (mappedIndex === undefined || mappedIndex > existingIndex) {
+          indexByMatchKey.set(key, existingIndex);
+        }
+      });
     } else {
       merged.push(transaction);
+      const newIndex = merged.length - 1;
+      transactionMatchKeys.forEach(key => {
+        if (!indexByMatchKey.has(key)) indexByMatchKey.set(key, newIndex);
+      });
     }
-  });
+  };
+
+  (Array.isArray(existingTransactions) ? existingTransactions : []).forEach(mergeTransaction);
+  (Array.isArray(incomingTransactions) ? incomingTransactions : []).forEach(mergeTransaction);
 
   return deduplicateTransactions(merged);
 }
@@ -476,11 +556,12 @@ export function filterInvoiceRowsBySearch(rows = [], searchTerm = '') {
 export function buildInvoiceListItems({ customers = [], transactions = [] } = {}) {
   const customerList = Array.isArray(customers) ? customers : [];
   const txList = Array.isArray(transactions) ? transactions : [];
+  const customerIndexes = createCustomerIndexes(customerList);
 
   return txList
     .filter(tx => tx && (tx.invoiceNumber || tx.customerId || tx.customerNameReal || tx.customerName || tx.amountPaid !== undefined || tx.balance !== undefined))
     .map(transaction => {
-      const customer = customerList.find(candidate => findMatchingCustomer(candidate, transaction, customerList)) || null;
+      const customer = customerIndexes.find(transaction);
       const total = Number(transaction.total || 0);
       const paymentSummary = calculateInvoicePaymentSummary(transaction, total);
       const amountPaid = paymentSummary.amountPaid;
@@ -607,43 +688,129 @@ export function calculateTotalWastageLoss(records = []) {
   }, 0);
 }
 
-export function calculateDashboardRevenueMetrics({ transactions = [], menu = [] } = {}) {
-  const transactionList = Array.isArray(transactions) ? transactions : [];
-  const menuList = Array.isArray(menu) ? menu : [];
-
-  const totals = transactionList.reduce((summary, transaction) => {
-    if (!transaction || typeof transaction !== 'object') return summary;
-
-    const total = Number(transaction.total || 0);
-    const paymentSummary = calculateInvoicePaymentSummary(transaction, total);
-    const settledRevenue = Math.max(0, Math.min(total, total + paymentSummary.balance));
-
-    const transactionCost = (Array.isArray(transaction.items) ? transaction.items : []).reduce((itemSum, item) => {
-      const dish = menuList.find(d => d.name === item.name);
-      const qty = Number(item?.qty || 0);
-      const unitCost = Number(dish?.costPrice || 0);
-      return itemSum + (unitCost * qty);
-    }, 0);
-
-    const costShare = total > 0 ? (settledRevenue / total) : 0;
-    const realizedCost = transactionCost * costShare;
-
-    summary.totalRevenue += settledRevenue;
-    summary.totalCost += realizedCost;
-    return summary;
-  }, { totalRevenue: 0, totalCost: 0 });
-
-  return {
-    ...totals,
-    netProfit: totals.totalRevenue - totals.totalCost
+export async function summarizeDashboardListsInChunks(options = {}) {
+  const lists = [
+    Array.isArray(options.expenses) ? options.expenses : [],
+    Array.isArray(options.purchases) ? options.purchases : [],
+    Array.isArray(options.wastage) ? options.wastage : [],
+    Array.isArray(options.adjustments) ? options.adjustments : []
+  ];
+  const chunkSize = Math.max(1, Math.floor(Number(options.chunkSize) || 500));
+  const shouldCancel = typeof options.shouldCancel === 'function' ? options.shouldCancel : () => false;
+  const yieldControl = typeof options.yieldControl === 'function'
+    ? options.yieldControl
+    : () => new Promise(resolve => setTimeout(resolve, 0));
+  const summary = {
+    operatingExpenses: 0,
+    totalPurchases: 0,
+    internalRevenueDeduction: 0,
+    serviceExpense: 0,
+    stockValueIncrease: 0,
+    totalWastageLoss: 0,
+    filteredPurchasesTotal: 0,
+    adjustedAmounts: 0
   };
+
+  for (let listIndex = 0; listIndex < lists.length; listIndex += 1) {
+    const records = lists[listIndex];
+    for (let index = 0; index < records.length; index += 1) {
+      if (shouldCancel()) return null;
+      const record = records[index];
+      if (record && typeof record === 'object') {
+        if (listIndex === 0 || listIndex === 2) {
+          const amount = Number(record.amount ?? record.total ?? record.cost ?? record.value ?? 0);
+          if (Number.isFinite(amount)) {
+            if (listIndex === 0) summary.operatingExpenses += amount;
+            else summary.totalWastageLoss += amount;
+          }
+        } else if (listIndex === 1) {
+          const amount = Number(record.amount ?? record.purchaseAmount ?? record.total ?? record.cost ?? 0);
+          if (Number.isFinite(amount)) {
+            summary.totalPurchases += amount;
+            if (record.purchaseSource === 'internal') summary.internalRevenueDeduction += amount;
+            if (record.purchaseType === 'service') summary.serviceExpense += amount;
+            if (record.purchaseType === 'stock') summary.stockValueIncrease += amount;
+          }
+          const dashboardAmount = Number(
+            record.purchaseAmount ?? record.amount ?? record.cost ?? record.totalCost ?? record.total ?? record.value ?? 0
+          );
+          if (Number.isFinite(dashboardAmount)) summary.filteredPurchasesTotal += dashboardAmount;
+        } else {
+          const amount = Number(record.amount || 0);
+          if (Number.isFinite(amount)) summary.adjustedAmounts += amount;
+        }
+      }
+
+      if ((index + 1) % chunkSize === 0 && index + 1 < records.length) await yieldControl();
+    }
+  }
+
+  if (shouldCancel()) return null;
+  return summary;
 }
 
-export function calculateDashboardPaymentMethodTotals({ transactions = [], adjustments = [], purchases = [] } = {}) {
-  const transactionList = Array.isArray(transactions) ? transactions : [];
-  const adjustmentList = Array.isArray(adjustments) ? adjustments : [];
-  const purchaseList = Array.isArray(purchases) ? purchases : [];
+function createProductCostIndex(menu = []) {
+  const costByProductName = new Map();
+  (Array.isArray(menu) ? menu : []).forEach(dish => {
+    if (dish && !costByProductName.has(dish.name)) {
+      costByProductName.set(dish.name, Number(dish.costPrice || 0));
+    }
+  });
+  return costByProductName;
+}
 
+function addDashboardRevenueTransaction(summary, transaction, costByProductName) {
+  if (!transaction || typeof transaction !== 'object') return;
+
+  const total = Number(transaction.total || 0);
+  const paymentSummary = calculateInvoicePaymentSummary(transaction, total);
+  const settledRevenue = Math.max(0, Math.min(total, total + paymentSummary.balance));
+  const transactionCost = (Array.isArray(transaction.items) ? transaction.items : []).reduce((itemSum, item) => {
+    const qty = Number(item?.qty || 0);
+    const unitCost = costByProductName.get(item?.name) || 0;
+    return itemSum + (unitCost * qty);
+  }, 0);
+  const costShare = total > 0 ? (settledRevenue / total) : 0;
+
+  summary.totalRevenue += settledRevenue;
+  summary.totalCost += transactionCost * costShare;
+}
+
+function finishDashboardRevenueMetrics(totals) {
+  return { ...totals, netProfit: totals.totalRevenue - totals.totalCost };
+}
+
+export function calculateDashboardRevenueMetrics({ transactions = [], menu = [], productCostIndex = null } = {}) {
+  const transactionList = Array.isArray(transactions) ? transactions : [];
+  const costByProductName = productCostIndex instanceof Map ? productCostIndex : createProductCostIndex(menu);
+  const totals = { totalRevenue: 0, totalCost: 0 };
+  transactionList.forEach(transaction => addDashboardRevenueTransaction(totals, transaction, costByProductName));
+  return finishDashboardRevenueMetrics(totals);
+}
+
+export async function calculateDashboardRevenueMetricsInChunks(options = {}) {
+  const transactionList = Array.isArray(options.transactions) ? options.transactions : [];
+  const costByProductName = options.productCostIndex instanceof Map
+    ? options.productCostIndex
+    : createProductCostIndex(options.menu);
+  const chunkSize = Math.max(1, Math.floor(Number(options.chunkSize) || 500));
+  const shouldCancel = typeof options.shouldCancel === 'function' ? options.shouldCancel : () => false;
+  const yieldControl = typeof options.yieldControl === 'function'
+    ? options.yieldControl
+    : () => new Promise(resolve => setTimeout(resolve, 0));
+  const totals = { totalRevenue: 0, totalCost: 0 };
+
+  for (let index = 0; index < transactionList.length; index += 1) {
+    if (shouldCancel()) return null;
+    addDashboardRevenueTransaction(totals, transactionList[index], costByProductName);
+    if ((index + 1) % chunkSize === 0 && index + 1 < transactionList.length) await yieldControl();
+  }
+
+  if (shouldCancel()) return null;
+  return finishDashboardRevenueMetrics(totals);
+}
+
+function createDashboardPaymentMethodAccumulator() {
   const getPaymentBucket = paymentMethod => {
     const normalizedMethod = typeof paymentMethod === 'string'
       ? paymentMethod.trim().toLowerCase()
@@ -668,8 +835,9 @@ export function calculateDashboardPaymentMethodTotals({ transactions = [], adjus
     if (bucket) totals[bucket] += paidAmount;
   };
 
+  const totals = { cash: 0, digital: 0 };
   const seenAdjustmentIds = new Set();
-  const addAdjustment = (totals, adjustment) => {
+  const addAdjustment = adjustment => {
     if (!adjustment || typeof adjustment !== 'object') return;
     const adjustmentId = adjustment.id || adjustment.recordId;
     if (adjustmentId) {
@@ -679,8 +847,8 @@ export function calculateDashboardPaymentMethodTotals({ transactions = [], adjus
     addPayment(totals, adjustment.method, adjustment.amount);
   };
 
-  const totals = transactionList.reduce((totals, transaction) => {
-    if (!transaction || typeof transaction !== 'object') return totals;
+  const addTransaction = transaction => {
+    if (!transaction || typeof transaction !== 'object') return;
 
     const total = Number(transaction.total || 0);
     const paymentSummary = calculateInvoicePaymentSummary(transaction, total);
@@ -691,21 +859,54 @@ export function calculateDashboardPaymentMethodTotals({ transactions = [], adjus
     const basePaidAmount = Math.max(0, paymentSummary.amountPaid - adjustmentTotal);
 
     addPayment(totals, transaction.paymentMethod, basePaidAmount);
-    transactionAdjustments.forEach(adjustment => addAdjustment(totals, adjustment));
+    transactionAdjustments.forEach(addAdjustment);
+  };
 
-    return totals;
-  }, { cash: 0, digital: 0 });
-
-  adjustmentList.forEach(adjustment => addAdjustment(totals, adjustment));
-  purchaseList.forEach(purchase => {
+  const addPurchase = purchase => {
     if (!purchase || purchase.purchaseSource !== 'internal') return;
     const bucket = getPaymentBucket(purchase.paymentMethod || 'Cash');
     if (!bucket) return;
 
     const amount = Number(purchase.purchaseAmount ?? purchase.amount ?? purchase.total ?? 0);
     if (Number.isFinite(amount)) totals[bucket] -= Math.max(0, amount);
-  });
-  return totals;
+  };
+
+  return { totals, addTransaction, addAdjustment, addPurchase };
+}
+
+export function calculateDashboardPaymentMethodTotals({ transactions = [], adjustments = [], purchases = [] } = {}) {
+  const accumulator = createDashboardPaymentMethodAccumulator();
+  (Array.isArray(transactions) ? transactions : []).forEach(accumulator.addTransaction);
+  (Array.isArray(adjustments) ? adjustments : []).forEach(accumulator.addAdjustment);
+  (Array.isArray(purchases) ? purchases : []).forEach(accumulator.addPurchase);
+  return accumulator.totals;
+}
+
+export async function calculateDashboardPaymentMethodTotalsInChunks(options = {}) {
+  const transactionList = Array.isArray(options.transactions) ? options.transactions : [];
+  const adjustmentList = Array.isArray(options.adjustments) ? options.adjustments : [];
+  const purchaseList = Array.isArray(options.purchases) ? options.purchases : [];
+  const chunkSize = Math.max(1, Math.floor(Number(options.chunkSize) || 500));
+  const shouldCancel = typeof options.shouldCancel === 'function' ? options.shouldCancel : () => false;
+  const yieldControl = typeof options.yieldControl === 'function'
+    ? options.yieldControl
+    : () => new Promise(resolve => setTimeout(resolve, 0));
+  const accumulator = createDashboardPaymentMethodAccumulator();
+
+  for (const [records, addRecord] of [
+    [transactionList, accumulator.addTransaction],
+    [adjustmentList, accumulator.addAdjustment],
+    [purchaseList, accumulator.addPurchase]
+  ]) {
+    for (let index = 0; index < records.length; index += 1) {
+      if (shouldCancel()) return null;
+      addRecord(records[index]);
+      if ((index + 1) % chunkSize === 0 && index + 1 < records.length) await yieldControl();
+    }
+  }
+
+  if (shouldCancel()) return null;
+  return accumulator.totals;
 }
 
 export function calculateInternalFundsAvailability({
@@ -795,8 +996,10 @@ export function calculateInternalFundsAvailability({
   return values;
 }
 
-export function summarizeDebtInvoices({ customers = [], transactions = [] } = {}) {
-  const invoiceRows = buildInvoiceListItems({ customers, transactions });
+export function summarizeDebtInvoices({ customers = [], transactions = [], invoiceRows: suppliedInvoiceRows = null } = {}) {
+  const invoiceRows = Array.isArray(suppliedInvoiceRows)
+    ? suppliedInvoiceRows
+    : buildInvoiceListItems({ customers, transactions });
   const outstandingDebt = invoiceRows.reduce((sum, row) => {
     const balance = Number(row?.balance || 0);
     return sum + (balance < 0 ? Math.abs(balance) : 0);
@@ -804,4 +1007,57 @@ export function summarizeDebtInvoices({ customers = [], transactions = [] } = {}
   const pendingInvoices = invoiceRows.filter(row => (Number(row?.balance || 0)) < 0).length;
 
   return { invoiceRows, outstandingDebt, pendingInvoices };
+}
+
+export async function summarizeDashboardInvoicesInChunks(options = {}) {
+  const customers = Array.isArray(options.customers) ? options.customers : [];
+  const transactions = Array.isArray(options.transactions) ? options.transactions : [];
+  const chunkSize = Math.max(1, Math.floor(Number(options.chunkSize) || 500));
+  const shouldCancel = typeof options.shouldCancel === 'function' ? options.shouldCancel : () => false;
+  const yieldControl = typeof options.yieldControl === 'function'
+    ? options.yieldControl
+    : () => new Promise(resolve => setTimeout(resolve, 0));
+  const customerIndexes = createCustomerIndexes(customers);
+  let totalInvoices = 0;
+  let outstandingDebt = 0;
+  let pendingInvoices = 0;
+
+  for (let index = 0; index < transactions.length; index += 1) {
+    if (shouldCancel()) return null;
+    const transaction = transactions[index];
+    if (!transaction || !(
+      transaction.invoiceNumber
+      || transaction.customerId
+      || transaction.customerNameReal
+      || transaction.customerName
+      || transaction.amountPaid !== undefined
+      || transaction.balance !== undefined
+    )) continue;
+
+    const customer = customerIndexes.find(transaction);
+    const total = Number(transaction.total || 0);
+    const balance = calculateInvoicePaymentSummary(transaction, total).balance;
+    const hasRealCustomer = Boolean(customer?.id);
+    const hasRecordedCustomer = Boolean(transaction.customerId);
+    const isDraft = String(transaction.orderStatus || transaction.status || '').toLowerCase() === 'draft';
+    const includeInvoice = isDraft || (
+      (hasRealCustomer || hasRecordedCustomer)
+      && (balance <= 0 || transaction.amountPaid !== undefined)
+    );
+
+    if (includeInvoice) {
+      totalInvoices += 1;
+      if (balance < 0) {
+        outstandingDebt += Math.abs(balance);
+        pendingInvoices += 1;
+      }
+    }
+
+    if ((index + 1) % chunkSize === 0 && index + 1 < transactions.length) {
+      await yieldControl();
+    }
+  }
+
+  if (shouldCancel()) return null;
+  return { totalInvoices, outstandingDebt, pendingInvoices };
 }

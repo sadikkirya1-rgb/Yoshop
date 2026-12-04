@@ -5,6 +5,8 @@ import { estimateNetworkQuality, getAdaptiveSyncConcurrency } from '../network-u
 test('network quality does not infer slow bandwidth from latency', () => {
   assert.equal(estimateNetworkQuality({ online: true }), null);
   assert.equal(estimateNetworkQuality({ online: true, effectiveType: '4g', downlink: 20 }), 92.5);
+  assert.equal(estimateNetworkQuality({ online: true, effectiveType: '4g', downlink: 3.15 }), 74);
+  assert.equal(estimateNetworkQuality({ online: true, downlink: 3.15 }), 63);
   assert.equal(estimateNetworkQuality({ online: true, effectiveType: '4g', downlink: 20, rtt: 2500 }), 92.5);
   assert.equal(estimateNetworkQuality({ online: false, effectiveType: '4g', downlink: 20 }), 0);
 });
