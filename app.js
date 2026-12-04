@@ -63,11 +63,9 @@ const app = initializeApp(firebaseConfig);
 const analytics = getAnalytics(app);
 let dbFirestore;
 try {
-  // Connecting to the named database "yoshop" which contains your data and rules
   dbFirestore = getFirestore(app, "yoshop");
-  console.log("Firestore (yoshop) initialized successfully");
+  console.log("Firestore (yoshop) initialized; durable local data uses the tenant-partitioned repository");
 } catch (error) {
-  // Firestore will be re-initialized on demand if needed
   console.error("Firestore init error:", error);
 }
 
@@ -916,6 +914,22 @@ function setProductStock(record, stock) {
   return record;
 }
 
+let activeCheckoutStockDeductions = null;
+
+function addCheckoutStockDeduction(product, quantity, batchAllocations = []) {
+  if (!activeCheckoutStockDeductions || !product || !Number.isFinite(Number(quantity)) || Number(quantity) <= 0) return;
+  const productId = String(product.recordId || product.id || createEntityId('products', product));
+  const current = activeCheckoutStockDeductions.get(productId) || {
+    productId,
+    productName: String(product.name || ''),
+    quantity: 0,
+    batchAllocations: []
+  };
+  current.quantity += Number(quantity);
+  current.batchAllocations.push(...batchAllocations);
+  activeCheckoutStockDeductions.set(productId, current);
+}
+
 function touchSettingsRecord(record = {}, recordId = 'settings') {
   const now = new Date().toISOString();
   const context = getSyncMetadataContext();
@@ -956,15 +970,16 @@ function enqueueSettingsSync(settingsValue = settings) {
   });
 }
 
-function enqueueTransactionSync(transaction = {}) {
+function createTransactionSyncAction(transaction = {}, operation = '') {
   const effectiveUid = getEffectiveUid();
-  if (!effectiveUid || !dbFirestore || !transaction || typeof transaction !== 'object') return Promise.resolve(null);
+  if (!effectiveUid || !dbFirestore || !transaction || typeof transaction !== 'object') return null;
 
   const payload = buildTransactionSyncPayload(transaction, {
     version: Number(transaction.version || 0)
   });
+  if (operation) payload.operation = operation;
 
-  return enqueueLocalSyncAction({
+  return {
     entityType: 'sales',
     payload,
     businessId: effectiveUid,
@@ -972,7 +987,12 @@ function enqueueTransactionSync(transaction = {}) {
     staffId: currentLoggedInStaffName || currentUser?.uid || 'system',
     updatedBy: currentUser?.uid || effectiveUid,
     deviceId: getCurrentDeviceId()
-  });
+  };
+}
+
+function enqueueTransactionSync(transaction = {}, operation = '') {
+  const action = createTransactionSyncAction(transaction, operation);
+  return action ? enqueueLocalSyncAction(action) : Promise.resolve(null);
 }
 
 function pickNewestSettingsRecord(localRecord = {}, cloudRecord = {}, defaults = {}) {
@@ -2550,16 +2570,50 @@ async function markTransactionSyncedLocally(action = {}) {
   );
 
   if (index >= 0) {
+    const syncedTransaction = { ...transactions[index] };
+    delete syncedTransaction.stockDeductions;
     transactions[index] = {
-      ...transactions[index],
+      ...syncedTransaction,
       synced: true,
       syncStatus: 'synced',
+      inventoryConflict: null,
       lastSyncAt: now,
       lastSyncedAt: now
     };
 
     await saveState('transactions', transactions, { enqueueSync: false });
   }
+}
+
+async function markTransactionInventoryConflictLocally(action = {}, error) {
+  const payload = action.payload || {};
+  const txId = payload.id || payload.recordId || action.id;
+  if (!txId || !Array.isArray(transactions)) return;
+
+  const index = transactions.findIndex(transaction =>
+    transaction && (transaction.id === txId || transaction.recordId === txId)
+  );
+  if (index < 0) return;
+
+  const rawDetails = error?.details || error?.customData?.details;
+  const details = rawDetails && typeof rawDetails === 'object' ? rawDetails : {};
+  transactions[index] = {
+    ...transactions[index],
+    synced: false,
+    syncStatus: 'conflict',
+    inventoryConflict: {
+      reason: details.reason || 'inventory_conflict',
+      productId: details.productId || '',
+      productName: details.productName || '',
+      available: Number.isFinite(Number(details.available)) ? Number(details.available) : null,
+      requested: Number.isFinite(Number(details.requested)) ? Number(details.requested) : null,
+      message: error?.message || 'Inventory changed on another register. Review stock and retry sync.',
+      detectedAt: new Date().toISOString()
+    }
+  };
+  await saveState('transactions', transactions, { enqueueSync: false });
+  renderTransactions();
+  updateDashboard();
 }
 
 async function syncEnterpriseRecordAction(action) {
@@ -2987,6 +3041,25 @@ async function syncCloudAction(action) {
     const txRef = collection(dbFirestore, 'users', currentUser.uid, 'transactions');
     const payload = action.payload || {};
     const txId = payload.id || action.id;
+    if (payload.operation === 'checkout') {
+      const commitCheckout = httpsCallable(functions, 'commitCheckout');
+      try {
+        const response = await commitCheckout({
+          transaction: payload,
+          stockDeductions: Array.isArray(payload.stockDeductions) ? payload.stockDeductions : []
+        });
+        if (response.data?.committed !== true) {
+          throw new Error('The server did not confirm the checkout commit.');
+        }
+      } catch (error) {
+        if ((error?.details || error?.customData?.details)?.reason === 'inventory_conflict') {
+          await markTransactionInventoryConflictLocally(action, error);
+        }
+        throw error;
+      }
+      await markTransactionSyncedLocally(action);
+      return;
+    }
     if (payload.operation === 'delete' || action.operation === 'delete') {
       if (!txId) throw new Error('Cannot delete a transaction without its record ID.');
       const deletedAt = new Date().toISOString();
@@ -3150,7 +3223,8 @@ async function flushLocalSyncQueue(options = {}) {
     !(action?.syncStatus === 'failed' && action.manualRetryRequired === true)
   );
   if (hasAutomaticSyncWork && navigator.onLine) {
-    scheduleBackgroundSync(flushError ? { retryDelayMs: 5_000 } : {});
+    const hasActionError = results.some(result => result?.error);
+    scheduleBackgroundSync(flushError || hasActionError ? { retryDelayMs: 5_000 } : {});
   }
   if (flushError) throw flushError;
   return results;
@@ -3172,13 +3246,22 @@ async function scheduleBackgroundSync({ immediate = false, retryDelayMs = 0, for
       );
       if (automaticQueue.length === 0) return;
       const now = Date.now();
+      const getActionReadyAt = action => {
+        const retryAt = action?.nextRetryAt ? Date.parse(action.nextRetryAt) : 0;
+        const leaseExpiresAt = action?.syncStatus === 'processing' && action?.leaseExpiresAt
+          ? Date.parse(action.leaseExpiresAt)
+          : 0;
+        return Math.max(
+          Number.isFinite(retryAt) ? retryAt : 0,
+          Number.isFinite(leaseExpiresAt) ? leaseExpiresAt : 0
+        );
+      };
       const readyActionExists = automaticQueue.some(action => {
-        const retryTime = action?.nextRetryAt ? new Date(action.nextRetryAt).getTime() : 0;
-        return !Number.isFinite(retryTime) || retryTime <= now;
+        return getActionReadyAt(action) <= now;
       });
       const retryTimes = automaticQueue
-        .map(action => action?.nextRetryAt ? new Date(action.nextRetryAt).getTime() : 0)
-        .filter(time => Number.isFinite(time) && time > now);
+        .map(getActionReadyAt)
+        .filter(time => time > now);
       if (!readyActionExists && retryTimes.length > 0) {
         delay = Math.max(delay, Math.min(...retryTimes) - now);
       }
@@ -5487,13 +5570,15 @@ async function persistDeduplicatedTransactions(sourceTransactions = []) {
   return dedupedTransactions;
 }
 
-async function recordTransaction(transaction) {
+async function recordTransaction(transaction, { checkoutStockDeductions = null } = {}) {
+  const isCheckoutCommit = Array.isArray(checkoutStockDeductions);
   if (!transaction.invoiceNumber) {
     transaction.invoiceNumber = getInvoiceNumber(transaction);
   }
   // 1. Mark as not synced initially and add to local state for immediate UI update
   transaction = enrichEnterpriseRecord('sales', {
     ...transaction,
+    ...(isCheckoutCommit ? { stockDeductions: checkoutStockDeductions } : {}),
     synced: false,
     syncStatus: 'pending'
   }, transaction);
@@ -5527,19 +5612,40 @@ async function recordTransaction(transaction) {
   // Keep local list at reasonable size for performance
   if (transactions.length > 1000) transactions.pop();
 
-  // 2. Save locally to IndexedDB without re-enqueueing the entire transactions list
-  await saveState('transactions', transactions, { enqueueSync: false });
-  await mirrorSaleDetailsLocally(transaction);
-  const saleItems = buildSaleItemRecords(transaction);
-  const paymentRecord = buildPaymentRecord(transaction);
+  // Commit the local sale snapshot and its cloud outbox entry together.
+  const checkoutSyncAction = isCheckoutCommit
+    ? createTransactionSyncAction(transaction, 'checkout')
+    : null;
+  let checkoutQueuedAtomically = false;
+  if (checkoutSyncAction) {
+    if (!repositoryService || typeof repositoryService.saveStateAndEnqueueSync !== 'function') {
+      throw new Error('Atomic checkout sync storage is unavailable on this device.');
+    }
+    const envelope = await repositoryService.saveStateAndEnqueueSync(
+      'transactions',
+      transactions,
+      checkoutSyncAction
+    );
+    pendingSyncQueue = [...pendingSyncQueue.filter(item => item.id !== envelope.id), envelope];
+    checkoutQueuedAtomically = true;
+    scheduleBackgroundSync({ immediate: true });
+  } else {
+    await saveState('transactions', transactions, { enqueueSync: false });
+  }
 
-  await Promise.allSettled([
-    ...saleItems.map(record => enqueueEnterpriseRecordChange('sale_items', record, 'upsert')),
-    enqueueEnterpriseRecordChange('payments', paymentRecord, 'upsert')
-  ]);
+  await mirrorSaleDetailsLocally(transaction);
+  if (!isCheckoutCommit) {
+    const saleItems = buildSaleItemRecords(transaction);
+    const paymentRecord = buildPaymentRecord(transaction);
+
+    await Promise.allSettled([
+      ...saleItems.map(record => enqueueEnterpriseRecordChange('sale_items', record, 'upsert')),
+      enqueueEnterpriseRecordChange('payments', paymentRecord, 'upsert')
+    ]);
+  }
 
   const effectiveUid = getEffectiveUid();
-  if (effectiveUid && dbFirestore) {
+  if (effectiveUid && dbFirestore && !checkoutQueuedAtomically) {
     await enqueueTransactionSync(transaction);
   }
 
@@ -7788,7 +7894,9 @@ function commitPharmacySale(plan) {
     const index = menu.indexOf(product);
     if (index >= 0) {
       menu[index] = enrichEnterpriseRecord('products', product, product);
-      enqueueEnterpriseRecordChange('products', menu[index], 'upsert').catch(console.warn);
+      if (!activeCheckoutStockDeductions) {
+        enqueueEnterpriseRecordChange('products', menu[index], 'upsert').catch(console.warn);
+      }
     }
   });
 }
@@ -10808,6 +10916,7 @@ async function finalizePayment(isSplit = false) {
 
   let waterStationLogWarning = '';
   let healthcarePrescriptionWarning = '';
+  activeCheckoutStockDeductions = isDraft ? null : new Map();
   try {
     if (!isDraft && isStockTrackingEnabled()) {
       currentOrder.items.forEach(orderItem => {
@@ -10815,6 +10924,10 @@ async function finalizePayment(isSplit = false) {
         if (dish && dish.name) {
           deductStock(dish.name, orderItem.qty);
         }
+      });
+      pharmacySalePlan?.allocationsByItemIndex.forEach((allocations, itemIndex) => {
+        const product = findProductForTransactionItem(currentOrder.items[itemIndex]);
+        if (product) addCheckoutStockDeduction(product, allocations.reduce((sum, allocation) => sum + Number(allocation.quantity || 0), 0), allocations);
       });
       commitPharmacySale(pharmacySalePlan);
     }
@@ -10894,7 +11007,11 @@ async function finalizePayment(isSplit = false) {
       enqueueEnterpriseRecordChange('customers', customer, 'upsert').catch(console.warn);
     }
 
-    await recordTransaction(transaction);
+    await recordTransaction(transaction, {
+      checkoutStockDeductions: isDraft
+        ? null
+        : Array.from(activeCheckoutStockDeductions?.values() || [])
+    });
     if (!isDraft && transaction.pharmacyPrescription?.healthcarePrescriptionId) {
       try {
         await applyHealthcarePrescriptionDispense(transaction);
@@ -10977,6 +11094,7 @@ async function finalizePayment(isSplit = false) {
     setPaymentProcessingState(false, 'Payment could not be completed. Please try again.', 'error');
     await showAppAlert("We could not complete the sale. The order is still available and you can try again.", "Payment Issue");
   } finally {
+    activeCheckoutStockDeductions = null;
     isPaymentFinalizing = false;
   }
 }
@@ -11060,11 +11178,14 @@ function deductStock(itemName, quantity, visited = new Set()) {
   if (visited.has(itemName)) {
     const dish = menu.find(d => d.name === itemName);
     if (dish && dish.stock !== undefined) {
+      addCheckoutStockDeduction(dish, quantity);
       setProductStock(dish, Math.max(0, (parseFloat(dish.stock) || 0) - quantity));
       const index = menu.indexOf(dish);
       if (index >= 0) {
         menu[index] = enrichEnterpriseRecord('products', dish, dish);
-        enqueueEnterpriseRecordChange('products', menu[index], 'upsert').catch(console.warn);
+        if (!activeCheckoutStockDeductions) {
+          enqueueEnterpriseRecordChange('products', menu[index], 'upsert').catch(console.warn);
+        }
       }
     }
     return;
@@ -11077,11 +11198,14 @@ function deductStock(itemName, quantity, visited = new Set()) {
 
   if (!dish.recipe || dish.recipe.length === 0) {
     if (dish.stock !== undefined) {
+      addCheckoutStockDeduction(dish, quantity);
       setProductStock(dish, Math.max(0, (parseFloat(dish.stock) || 0) - quantity));
       const index = menu.indexOf(dish);
       if (index >= 0) {
         menu[index] = enrichEnterpriseRecord('products', dish, dish);
-        enqueueEnterpriseRecordChange('products', menu[index], 'upsert').catch(console.warn);
+        if (!activeCheckoutStockDeductions) {
+          enqueueEnterpriseRecordChange('products', menu[index], 'upsert').catch(console.warn);
+        }
       }
       const threshold = getLowStockThreshold(dish);
       if (dish.stock <= threshold) {

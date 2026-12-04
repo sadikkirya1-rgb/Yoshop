@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createBusinessRepository, createEntityId, createSyncEnvelope, mergeSnapshotData, calculatePendingSyncCount, getSyncRetryDelayMs } from '../offline-architecture.mjs';
+import { createBusinessRepository, createEntityId, createSyncEnvelope, mergeSnapshotData, calculatePendingSyncCount, getSyncRetryDelayMs, SYNC_ACTION_LEASE_MS } from '../offline-architecture.mjs';
 
 test('sync retries start quickly, back off, and cap at thirty seconds', () => {
   assert.equal(getSyncRetryDelayMs(1), 1_000);
@@ -25,6 +25,34 @@ test('markSyncActionFailed stores the next retry time instead of retrying immedi
   assert.equal(failedAction.lastError, 'network unavailable');
   assert.equal(failedAction.lastErrorCode, 'unavailable');
   assert.equal(retryDelay, getSyncRetryDelayMs(1));
+});
+
+test('sync action claims are exclusive across repository instances and recover after lease expiry', async () => {
+  const options = { userId: 'lease-user', deviceId: 'lease-device', dbName: 'sync-action-lease-test' };
+  const firstRepository = createBusinessRepository(options);
+  const secondRepository = createBusinessRepository(options);
+  await Promise.all([firstRepository.initialize(), secondRepository.initialize()]);
+  const action = await firstRepository.enqueueSyncAction({
+    entityType: 'customers',
+    payload: { id: 'lease-customer' }
+  });
+  const now = Date.now();
+
+  const claims = await Promise.all([
+    firstRepository.claimSyncAction(action.id, 'worker-a', SYNC_ACTION_LEASE_MS, now),
+    secondRepository.claimSyncAction(action.id, 'worker-b', SYNC_ACTION_LEASE_MS, now)
+  ]);
+  assert.equal(claims.filter(Boolean).length, 1);
+
+  const [claimedAction] = await firstRepository.getSyncQueue();
+  assert.equal(claimedAction.syncStatus, 'processing');
+  assert.ok(Date.parse(claimedAction.leaseExpiresAt) > now);
+  assert.equal(
+    await secondRepository.claimSyncAction(action.id, 'worker-c', SYNC_ACTION_LEASE_MS, now + SYNC_ACTION_LEASE_MS + 1),
+    true
+  );
+  const [reclaimedAction] = await firstRepository.getSyncQueue();
+  assert.equal(reclaimedAction.leaseOwner, 'worker-c');
 });
 
 test('permanent sync failures require a manual retry', async () => {
@@ -178,6 +206,29 @@ test('saveEntity commits the local record and its sync action together', async (
   assert.equal(localRecord.name, 'Tea');
   assert.equal(queuedAction.payload.name, 'Tea');
   assert.equal(queuedAction.recordId, saved.id);
+});
+
+test('checkout state and its cloud action are saved in one repository transaction', async () => {
+  const repository = createBusinessRepository({
+    userId: 'atomic-checkout-user',
+    deviceId: 'atomic-checkout-device',
+    dbName: 'atomic-checkout-outbox-test'
+  });
+  await repository.initialize();
+
+  const sale = { id: 'sale-atomic', total: 25, synced: false };
+  const action = await repository.saveStateAndEnqueueSync('transactions', [sale], {
+    entityType: 'sales',
+    payload: { ...sale, operation: 'checkout' },
+    businessId: 'atomic-checkout-user',
+    userId: 'atomic-checkout-user'
+  });
+
+  assert.deepEqual(await repository.loadState('transactions'), [sale]);
+  const [queuedAction] = await repository.getSyncQueue();
+  assert.equal(queuedAction.id, action.id);
+  assert.equal(queuedAction.entityType, 'sales');
+  assert.equal(queuedAction.payload.operation, 'checkout');
 });
 
 test('calculatePendingSyncCount ignores wrapped state snapshots and uses real pending items', () => {

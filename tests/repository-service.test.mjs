@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRepositoryService } from '../repository-service.mjs';
+import { createBusinessRepository } from '../offline-architecture.mjs';
 
 function createFakeRepository(initialState = {}) {
   const stores = new Map(Object.entries(initialState));
@@ -103,6 +104,54 @@ test('createRepositoryService flushes independent queued actions concurrently', 
   assert.equal(results.length, 3);
   assert.equal(results.every(result => result.status === 'processed'), true);
   assert.equal(maxActiveWrites, 3);
+});
+
+test('createRepositoryService prevents two workers from syncing the same leased action', async () => {
+  const repositoryOptions = {
+    userId: 'multi-worker-user',
+    deviceId: 'multi-worker-device',
+    dbName: 'multi-worker-sync-lease-test'
+  };
+  const repositoryA = createBusinessRepository(repositoryOptions);
+  const repositoryB = createBusinessRepository(repositoryOptions);
+  await Promise.all([repositoryA.initialize(), repositoryB.initialize()]);
+
+  let handlerCalls = 0;
+  let signalStarted;
+  let releaseHandler;
+  const handlerStarted = new Promise(resolve => { signalStarted = resolve; });
+  const handlerGate = new Promise(resolve => { releaseHandler = resolve; });
+  const serviceA = createRepositoryService({
+    repository: repositoryA,
+    syncWorkerId: 'worker-a',
+    cloudSyncHandler: async () => {
+      handlerCalls += 1;
+      signalStarted();
+      await handlerGate;
+    }
+  });
+  const serviceB = createRepositoryService({
+    repository: repositoryB,
+    syncWorkerId: 'worker-b',
+    cloudSyncHandler: async () => { handlerCalls += 1; }
+  });
+
+  await serviceA.enqueueSyncAction({
+    id: 'shared-sync-action',
+    entityType: 'customers',
+    payload: { id: 'customer-1' }
+  });
+
+  const flushA = serviceA.flushSyncQueue();
+  await handlerStarted;
+  const resultsB = await serviceB.flushSyncQueue();
+  assert.equal(resultsB[0].status, 'scheduled');
+  assert.equal(handlerCalls, 1);
+
+  releaseHandler();
+  const resultsA = await flushA;
+  assert.equal(resultsA[0].status, 'processed');
+  assert.equal(handlerCalls, 1);
 });
 
 test('createRepositoryService serializes queued snapshots for the same record', async () => {

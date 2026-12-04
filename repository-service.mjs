@@ -53,12 +53,18 @@ const DEFAULT_ENTITY_MAPPINGS = {
   syncQueue: { entityType: 'syncQueue', id: 'syncQueue' }
 };
 
+function createSyncWorkerId() {
+  return globalThis.crypto?.randomUUID?.() ||
+    `sync-worker-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export function createRepositoryService(options = {}) {
   const repository = options.repository;
   const userId = options.userId || 'guest';
   const deviceId = options.deviceId || 'browser';
   const cloudSyncHandler = options.cloudSyncHandler || null;
   const tenantScope = options.tenantScope || `${userId}:${deviceId}`;
+  const syncWorkerId = options.syncWorkerId || createSyncWorkerId();
 
   if (!repository || typeof repository !== 'object') {
     throw new Error('A repository implementation is required');
@@ -100,6 +106,19 @@ export function createRepositoryService(options = {}) {
 
       await repository.saveState(key, value);
       return value;
+    },
+    async saveStateAndEnqueueSync(key, value, action) {
+      if (typeof repository.saveStateAndEnqueueSync !== 'function') {
+        throw new Error('The repository does not support atomic state save and sync enqueue');
+      }
+      const scopedAction = {
+        ...action,
+        tenantScope,
+        businessId: action.businessId || tenantScope,
+        userId: action.userId || userId,
+        deviceId: action.deviceId || deviceId
+      };
+      return repository.saveStateAndEnqueueSync(key, value, scopedAction);
     },
     async loadState(key) {
       const mapping = DEFAULT_ENTITY_MAPPINGS[key];
@@ -186,10 +205,31 @@ export function createRepositoryService(options = {}) {
             }
 
             try {
-              console.log('[SYNC] Processing action:', action.id, action.entityType, action.payload && (action.payload.recordId || action.payload.id));
-              if (typeof repository.markSyncActionProcessing === 'function') {
+              if (typeof repository.claimSyncAction === 'function') {
+                const claimed = await repository.claimSyncAction(action.id, syncWorkerId);
+                if (!claimed) {
+                  results[actionIndex] = {
+                    id: action.id,
+                    status: 'scheduled',
+                    leaseExpiresAt: action.leaseExpiresAt || null
+                  };
+                  break;
+                }
+              } else if (typeof repository.markSyncActionProcessing === 'function') {
                 await repository.markSyncActionProcessing(action.id);
               }
+            } catch (error) {
+              results[actionIndex] = {
+                id: action.id,
+                status: 'pending',
+                error: error?.message || String(error || 'Could not claim sync action'),
+                errorCode: error?.code || ''
+              };
+              break;
+            }
+
+            try {
+              console.log('[SYNC] Processing action:', action.id, action.entityType, action.payload && (action.payload.recordId || action.payload.id));
               await cloudSyncHandler(action);
               await repository.markSyncActionProcessed(action.id);
               results[actionIndex] = { id: action.id, status: 'processed' };

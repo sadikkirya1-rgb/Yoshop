@@ -209,10 +209,55 @@ function isRateLimited(userId) {
 
 ### Sync Optimization
 - Queued entity writes persist the local record and outbox action together in one IndexedDB transaction.
+- Durable offline business data stays in the user/device-partitioned IndexedDB repository; Firestore's shared browser cache is intentionally not enabled because devices may switch accounts/tenants.
+- Outbox actions are atomically claimed in IndexedDB with an expiring lease. A second tab will not send an action already owned by another live worker; an abandoned claim becomes eligible after five minutes.
 - Sync is scheduled immediately while online; Firestore and receiving-device latency determine when another device sees an update.
 - Transient failures retry automatically; permission, authentication, and invalid-data failures remain visible for manual attention.
 - The Sync Health panel shows pending age, retry attempts, next retry time, and available error details.
 - Offline changes remain queued locally until connectivity returns.
+
+### Atomic Checkout Deployment
+
+Real checkouts now sync through the authenticated `commitCheckout` Cloud Function. It atomically writes the sale, payment, line items, and tracked stock changes; repeated delivery of the same sale ID is idempotent. Offline checkout remains enabled. If another register consumed the stock first, the sale stays on-device and is marked for manager review instead of silently overwriting cloud inventory.
+
+Deploy the callable before deploying the updated web app so new checkout actions have a server endpoint:
+
+```bash
+firebase deploy --only functions:commitCheckout,functions:backupFirestoreDatabase
+```
+
+Verify both functions deployed and check the first checkout and scheduled export in Cloud Logging before rolling out the updated hosting files.
+
+### Firestore Backup and Recovery
+
+The `backupFirestoreDatabase` scheduled Cloud Function exports the named `yoshop` database daily at 02:00 UTC. Its default bucket is `yoshop-b502f.firebasestorage.app` (the supplied bucket); set `FIRESTORE_BACKUP_BUCKET` at deployment if it changes. Before deploying, verify the bucket exists and its location is compatible with the Firestore database. The supplied location was `europe-west3`; confirm it in Google Cloud because a mismatch prevents exports.
+
+Grant the Functions runtime service account Firestore import/export permission and the required write access to the bucket. The function waits for the managed export operation to finish and fails visibly if the export API returns an error or does not complete within eight minutes.
+
+Backups are written beneath `firestore-yoshop/`. The supplied lifecycle policy retains that prefix for 30 days:
+
+```bash
+# Review and merge this rule with any existing bucket lifecycle rules first;
+# --lifecycle-file replaces the bucket's current lifecycle configuration.
+gcloud storage buckets update gs://yoshop-b502f.firebasestorage.app \
+  --lifecycle-file=scripts/firestore-backup-lifecycle.json
+```
+
+For a manual export, use a unique prefix:
+
+```bash
+bash scripts/backup-firestore.sh yoshop-b502f yoshop-b502f.firebasestorage.app manual/2026-12-04T120000Z
+```
+
+For recovery, first import into a separate test project/database and verify representative sales, inventory, customers, and settings before considering production recovery:
+
+```bash
+gcloud firestore import gs://YOUR_BACKUP_BUCKET/manual/2026-12-04T120000Z \
+  --project=YOUR_TEST_PROJECT \
+  --database=yoshop
+```
+
+Do not import into the live database as a routine restore: imports merge documents and may overwrite current data. Document the incident owner, restore point, and recovery verification before any production import.
 
 ---
 

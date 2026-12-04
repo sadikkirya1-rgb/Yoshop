@@ -71,6 +71,7 @@ const ENTITY_STORE_MAP = {
 };
 
 const MEMORY_DATABASES = new Map();
+export const SYNC_ACTION_LEASE_MS = 5 * 60 * 1000;
 
 function createMemoryDatabase(dbName) {
   const stores = new Map();
@@ -233,6 +234,7 @@ function canDedupeSyncAction(action = {}) {
   const operation = payload.operation || action.operation || 'upsert';
 
   if (operation === 'delete') return false;
+  if (action.entityType === 'sales' && operation === 'checkout') return true;
 
   return [
     'productRecord',
@@ -521,6 +523,19 @@ export function createBusinessRepository(options = {}) {
       await writeValue(storeName, key, value);
       return value;
     },
+    saveStateAndEnqueueSync: async (key, value, action) => {
+      const database = await open();
+      const envelope = createActionEnvelope(action);
+      await new Promise((resolve, reject) => {
+        const transaction = database.transaction([storeName, queueStoreName], 'readwrite');
+        transaction.oncomplete = () => resolve();
+        transaction.onerror = () => reject(transaction.error || new Error('Failed to save state and enqueue sync action'));
+        transaction.onabort = () => reject(transaction.error || new Error('State save and sync enqueue were aborted'));
+        transaction.objectStore(storeName).put({ id: key, value });
+        enqueueEnvelopeInTransaction(transaction.objectStore(queueStoreName), envelope);
+      });
+      return envelope;
+    },
     loadState: async (key) => readValue(storeName, key),
     saveSnapshot: async (snapshot) => {
       await writeValue(storeName, 'business_snapshot', snapshot);
@@ -670,11 +685,48 @@ export function createBusinessRepository(options = {}) {
           }
           current.syncStatus = 'processing';
           current.lastAttemptAt = new Date().toISOString();
+          current.leaseOwner = null;
+          current.leaseExpiresAt = null;
           const putRequest = objectStore.put(current);
           putRequest.onsuccess = () => resolve();
           putRequest.onerror = () => reject(putRequest.error || new Error('Failed to mark sync action as processing'));
         };
         getRequest.onerror = () => reject(getRequest.error || new Error('Failed to read sync action'));
+      });
+    },
+    claimSyncAction: async (id, ownerId, leaseDurationMs = SYNC_ACTION_LEASE_MS, now = Date.now()) => {
+      if (!ownerId) throw new Error('A sync worker ID is required to claim an action');
+      const database = await open();
+      return new Promise((resolve, reject) => {
+        const transaction = database.transaction([queueStoreName], 'readwrite');
+        const objectStore = transaction.objectStore(queueStoreName);
+        let claimed = false;
+        transaction.oncomplete = () => resolve(claimed);
+        transaction.onerror = () => reject(transaction.error || new Error('Failed to claim sync action'));
+        transaction.onabort = () => reject(transaction.error || new Error('Sync action claim was aborted'));
+
+        const getRequest = objectStore.get(id);
+        getRequest.onsuccess = () => {
+          const current = getRequest.result;
+          if (!current) return;
+
+          const leaseExpiresAt = Date.parse(current.leaseExpiresAt || '');
+          if (
+            current.syncStatus === 'processing' &&
+            Number.isFinite(leaseExpiresAt) &&
+            leaseExpiresAt > now
+          ) return;
+
+          current.syncStatus = 'processing';
+          current.leaseOwner = ownerId;
+          current.leaseExpiresAt = new Date(now + Math.max(1, Number(leaseDurationMs) || SYNC_ACTION_LEASE_MS)).toISOString();
+          current.lastAttemptAt = new Date(now).toISOString();
+          current.updatedAt = new Date(now).toISOString();
+          const putRequest = objectStore.put(current);
+          putRequest.onsuccess = () => { claimed = true; };
+          putRequest.onerror = () => reject(putRequest.error || new Error('Failed to persist sync action claim'));
+        };
+        getRequest.onerror = () => reject(getRequest.error || new Error('Failed to read sync action for claim'));
       });
     },
     markSyncActionProcessed: async (id) => {
@@ -709,6 +761,8 @@ export function createBusinessRepository(options = {}) {
           const retryable = isRetryableSyncError(error);
 
           current.syncStatus = retryable ? 'retry' : 'failed';
+          current.leaseOwner = null;
+          current.leaseExpiresAt = null;
           current.retryCount = retryCount;
           current.attempts = retryCount;
           current.lastError = errorMessage;
