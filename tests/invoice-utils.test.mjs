@@ -159,6 +159,7 @@ test('large product catalogs render in pages and precompute cart quantities once
 
 test('dashboard calculations yield and cancel stale work while aggregating chart data in batches', () => {
   const appSource = fs.readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+  const indexHtml = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 
   assert.match(appSource, /async function getFilteredDashboardTransactions\(generation\)/);
   assert.match(appSource, /deduplicateTransactionsInChunks\(source, \{[\s\S]*?shouldCancel: \(\) => generation !== dashboardUpdateGeneration/);
@@ -167,6 +168,11 @@ test('dashboard calculations yield and cancel stale work while aggregating chart
   assert.match(appSource, /calculateDashboardRevenueMetricsInChunks\(/);
   assert.match(appSource, /calculateDashboardPaymentMethodTotalsInChunks\(/);
   assert.match(appSource, /summarizeDashboardInvoicesInChunks\(/);
+  assert.match(indexHtml, /id="networkHealthSyncQueue"/);
+  assert.doesNotMatch(indexHtml, /id="networkHealthUplink"/);
+  assert.match(indexHtml, /id="deviceHealthStorage"/);
+  assert.match(indexHtml, /id="appHealthTransactions"/);
+  assert.match(indexHtml, /id="appHealthProducts"/);
 });
 
 test('Shop paginates the filtered product catalog and exposes page-size controls', () => {

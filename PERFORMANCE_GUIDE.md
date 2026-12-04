@@ -131,12 +131,16 @@ Visible-row pagination reduces DOM work, but does not by itself limit the amount
 - Endpoint probes skipped in GitHub preview hosts are labeled as not measured,
   and failed probes are labeled unavailable instead of remaining at `Measuring`.
 - Browser APIs do not expose a reliable universal upload-speed measurement.
-  YoShop therefore shows upload rate as unavailable rather than generating a
-  misleading number. The displayed downlink is a browser estimate, not a
-  carrier signal reading or a dedicated speed-test result.
+  The dashboard shows pending/retrying sync work instead of inventing an upload
+  speed; the displayed downlink remains a browser estimate, not a carrier signal
+  reading or a dedicated speed-test result.
 - Sync queue concurrency adapts to reported network type, downlink estimate,
   and data-saver mode. Offline writes remain queued and retry when connectivity
   returns or the connection changes.
+- Device diagnostics include estimated browser-origin storage usage/quota and
+  whether storage persistence is granted. App diagnostics show transaction
+  counts against the transaction total and the number of products in memory,
+  rather than comparing mixed entity counts with a transaction-only total.
 
 ### 4. Query Optimization
 

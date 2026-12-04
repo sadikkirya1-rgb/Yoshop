@@ -2262,6 +2262,8 @@ async function enqueueLocalSyncAction(action) {
   const envelope = await repositoryService.enqueueSyncAction(action);
   if (envelope) {
     pendingSyncQueue = [...pendingSyncQueue.filter(item => item.id !== envelope.id), envelope];
+    dashboardPendingSyncSummaryAt = 0;
+    refreshDashboardSyncQueueStatus(true);
     scheduleBackgroundSync({ immediate: true });
     await updateOnlineStatus().catch(error => {
       console.warn('[SYNC] Could not refresh sync status after queue update:', error);
@@ -3226,6 +3228,8 @@ async function flushLocalSyncQueue(options = {}) {
   } catch (error) {
     console.warn('[SYNC] Could not refresh local sync queue after flush:', error);
   }
+  dashboardPendingSyncSummaryAt = 0;
+  refreshDashboardSyncQueueStatus(true);
 
   const unsyncedTransactionCount = Array.isArray(transactions)
     ? transactions.filter(transaction => transaction && transaction.synced !== true).length
@@ -5686,6 +5690,8 @@ async function recordTransaction(transaction, { checkoutStockDeductions = null }
       checkoutSyncAction
     );
     pendingSyncQueue = [...pendingSyncQueue.filter(item => item.id !== envelope.id), envelope];
+    dashboardPendingSyncSummaryAt = 0;
+    refreshDashboardSyncQueueStatus(true);
     checkoutQueuedAtomically = true;
     scheduleBackgroundSync({ immediate: true });
   } else {
@@ -15171,9 +15177,19 @@ let dashboardLastCloudSyncDurationMs = null;
 let dashboardLastCloudSyncAt = null;
 let dashboardLastCloudSyncProcessed = null;
 let dashboardLastCloudSyncFailed = null;
+let dashboardPendingSyncSummary = null;
+let dashboardPendingSyncSummaryAt = 0;
+let dashboardPendingSyncSummaryLoading = false;
+let dashboardPendingSyncSummaryRefreshRequested = false;
+let dashboardDeviceStorageMeasuredAt = 0;
+let dashboardDeviceStorageLoading = false;
+let dashboardDeviceStorageUsageBytes = null;
+let dashboardDeviceStorageQuotaBytes = null;
+let dashboardDeviceStoragePersistent = null;
 let dashboardTransactionCountUid = null;
 let dashboardTransactionCountAttemptedUid = null;
 let dashboardTransactionTotalCount = null;
+let dashboardTransactionCountStatus = 'idle';
 let dashboardRefreshTimer = null;
 let dashboardUpdateGeneration = 0;
 let dashboardSalesHistoryLoading = false;
@@ -15817,25 +15833,177 @@ function loadDashboardTransactionTotalCount(uid) {
     dashboardTransactionCountUid = uid;
     dashboardTransactionCountAttemptedUid = null;
     dashboardTransactionTotalCount = null;
+    dashboardTransactionCountStatus = 'idle';
   }
-  if (!uid || !dbFirestore || !navigator.onLine || dashboardTransactionCountAttemptedUid === uid) return;
+  if (!uid || !dbFirestore || !navigator.onLine) {
+    dashboardTransactionCountStatus = 'unavailable';
+    return;
+  }
+  if (dashboardTransactionCountAttemptedUid === uid) return;
 
   dashboardTransactionCountAttemptedUid = uid;
+  dashboardTransactionCountStatus = 'loading';
   getCountFromServer(collection(dbFirestore, 'users', uid, 'transactions'))
     .then(snapshot => {
       if (dashboardTransactionCountUid !== uid || getEffectiveUid() !== uid) return;
       dashboardTransactionTotalCount = snapshot.data().count;
+      dashboardTransactionCountStatus = 'ready';
       updateDashboardHealthCards();
     })
     .catch(error => {
       if (dashboardTransactionCountUid === uid) {
+        dashboardTransactionCountStatus = 'unavailable';
         console.warn('[DASHBOARD] Could not count shop transactions:', error);
+        updateDashboardHealthCards();
       }
     });
 }
 
+function formatDashboardStorageSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return null;
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let value = bytes / 1024;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024;
+    unitIndex += 1;
+  }
+  return `${value.toFixed(value >= 10 ? 0 : 1)} ${units[unitIndex]}`;
+}
+
+function renderDashboardDeviceStorage() {
+  const usage = formatDashboardStorageSize(dashboardDeviceStorageUsageBytes);
+  const quota = formatDashboardStorageSize(dashboardDeviceStorageQuotaBytes);
+  const storageEl = document.getElementById('deviceHealthStorage');
+  const persistenceEl = document.getElementById('deviceHealthPersistence');
+
+  if (storageEl) {
+    const usagePercent = Number.isFinite(dashboardDeviceStorageUsageBytes) && dashboardDeviceStorageQuotaBytes > 0
+      ? Math.min(100, Math.round(dashboardDeviceStorageUsageBytes / dashboardDeviceStorageQuotaBytes * 100))
+      : null;
+    const quotaLabel = quota
+      ? ` / ${quota}${Number.isFinite(usagePercent) ? ` (${usagePercent}%)` : ''}`
+      : '';
+    storageEl.textContent = usage ? `${usage} used${quotaLabel}` : 'Unavailable';
+  }
+  if (persistenceEl) {
+    persistenceEl.textContent = dashboardDeviceStoragePersistent === true
+      ? 'Persistent'
+      : dashboardDeviceStoragePersistent === false
+        ? 'Best effort'
+        : 'Not exposed';
+  }
+}
+
+function measureDashboardDeviceStorage() {
+  const storage = navigator.storage;
+  if (!storage || typeof storage.estimate !== 'function') {
+    dashboardDeviceStorageUsageBytes = null;
+    dashboardDeviceStorageQuotaBytes = null;
+    dashboardDeviceStoragePersistent = null;
+    renderDashboardDeviceStorage();
+    return;
+  }
+
+  if (dashboardDeviceStorageLoading || Date.now() - dashboardDeviceStorageMeasuredAt < 60000) return;
+  dashboardDeviceStorageLoading = true;
+  dashboardDeviceStorageMeasuredAt = Date.now();
+
+  Promise.all([
+    storage.estimate(),
+    typeof storage.persisted === 'function'
+      ? storage.persisted().catch(error => {
+        console.warn('[DASHBOARD] Could not check browser storage persistence:', error);
+        return null;
+      })
+      : Promise.resolve(null)
+  ]).then(([estimate, persistent]) => {
+    dashboardDeviceStorageUsageBytes = Number.isFinite(estimate?.usage) ? estimate.usage : null;
+    dashboardDeviceStorageQuotaBytes = Number.isFinite(estimate?.quota) ? estimate.quota : null;
+    dashboardDeviceStoragePersistent = typeof persistent === 'boolean' ? persistent : null;
+  }).catch(error => {
+    console.warn('[DASHBOARD] Could not measure browser storage:', error);
+    dashboardDeviceStorageUsageBytes = null;
+    dashboardDeviceStorageQuotaBytes = null;
+    dashboardDeviceStoragePersistent = null;
+  }).finally(() => {
+    dashboardDeviceStorageLoading = false;
+    renderDashboardDeviceStorage();
+  });
+}
+
+function renderDashboardSyncQueueStatus() {
+  const syncQueueEl = document.getElementById('networkHealthSyncQueue');
+  if (!syncQueueEl) return;
+  if (!localRepositoryReady) {
+    syncQueueEl.textContent = 'Local queue unavailable';
+    return;
+  }
+  if (!dashboardPendingSyncSummary) {
+    syncQueueEl.textContent = dashboardPendingSyncSummaryLoading ? 'Checking queue' : 'Not measured';
+    return;
+  }
+
+  const { pendingCount, retryCount, oldestPendingAgeMs } = dashboardPendingSyncSummary;
+  if (isSyncing) {
+    syncQueueEl.textContent = pendingCount > 0
+      ? `Syncing now · ${pendingCount} pending`
+      : 'Syncing now';
+    return;
+  }
+  if (pendingCount === 0) {
+    syncQueueEl.textContent = navigator.onLine ? 'All changes synced' : 'Offline · no pending changes';
+    return;
+  }
+
+  const retryLabel = retryCount ? ` · ${retryCount} failed/retrying` : '';
+  const ageLabel = Number.isFinite(oldestPendingAgeMs) && oldestPendingAgeMs > 0
+    ? ` · oldest ${formatSyncWaitDuration(oldestPendingAgeMs)}`
+    : '';
+  syncQueueEl.textContent = `${navigator.onLine ? '' : 'Offline · '}${pendingCount} pending${retryLabel}${ageLabel}`;
+}
+
+function refreshDashboardSyncQueueStatus(forceRefresh = false) {
+  if (!localRepositoryReady) {
+    renderDashboardSyncQueueStatus();
+    return;
+  }
+  if (dashboardPendingSyncSummaryLoading) {
+    if (forceRefresh) dashboardPendingSyncSummaryRefreshRequested = true;
+    return;
+  }
+  if (!forceRefresh && Date.now() - dashboardPendingSyncSummaryAt < 15000) {
+    renderDashboardSyncQueueStatus();
+    return;
+  }
+
+  dashboardPendingSyncSummaryLoading = true;
+  getPendingSyncSummary().then(summary => {
+    dashboardPendingSyncSummary = {
+      pendingCount: summary.pendingCount,
+      retryCount: summary.retryCount,
+      oldestPendingAgeMs: summary.oldestPendingAgeMs
+    };
+    dashboardPendingSyncSummaryAt = Date.now();
+  }).catch(error => {
+    console.warn('[DASHBOARD] Could not load sync queue summary:', error);
+    dashboardPendingSyncSummary = null;
+  }).finally(() => {
+    dashboardPendingSyncSummaryLoading = false;
+    renderDashboardSyncQueueStatus();
+    if (dashboardPendingSyncSummaryRefreshRequested) {
+      dashboardPendingSyncSummaryRefreshRequested = false;
+      dashboardPendingSyncSummaryAt = 0;
+      refreshDashboardSyncQueueStatus(true);
+    }
+  });
+}
+
 function updateDashboardHealthCards() {
   measureDashboardNetworkLatency();
+  measureDashboardDeviceStorage();
+  refreshDashboardSyncQueueStatus();
 
   const cpuThreads = Number(navigator.hardwareConcurrency) || null;
   const memoryGb = Number(navigator.deviceMemory) || null;
@@ -15873,8 +16041,6 @@ function updateDashboardHealthCards() {
       ? `~${connection.downlink} Mbps (browser estimate)`
       : 'Not exposed by browser';
   }
-  const uplinkEl = document.getElementById('networkHealthUplink');
-  if (uplinkEl) uplinkEl.textContent = 'Not exposed by browser';
   document.getElementById('networkHealthLatency').textContent = Number.isFinite(dashboardNetworkLatencyMs)
     ? `${Math.round(dashboardNetworkLatencyMs)} ms response`
     : dashboardNetworkProbeStatus === 'not-supported'
@@ -15907,26 +16073,18 @@ function updateDashboardHealthCards() {
   document.getElementById('appHealthLoad').textContent = pageLoadMs !== null
     ? `${(pageLoadMs / 1000).toFixed(2)} s`
     : 'Unavailable';
-  const loadedRows = [
-    transactions,
-    menu,
-    customers,
-    expenses,
-    purchaseHistory,
-    wastageLossHistory,
-    staff,
-    dishCategories,
-    units
-  ].reduce(
-    (total, records) => total + (Array.isArray(records) ? records.length : 0), 0
-  );
   const uid = getEffectiveUid();
   loadDashboardTransactionTotalCount(uid);
   const transactionRows = Array.isArray(transactions) ? transactions.length : 0;
-  const totalRows = Number.isFinite(dashboardTransactionTotalCount)
-    ? Math.max(loadedRows, loadedRows - transactionRows + dashboardTransactionTotalCount)
+  const totalTransactions = Number.isFinite(dashboardTransactionTotalCount)
+    ? Math.max(transactionRows, dashboardTransactionTotalCount)
     : null;
-  document.getElementById('appHealthRows').textContent = `${loadedRows.toLocaleString()} / ${Number.isFinite(totalRows) ? totalRows.toLocaleString() : '…'}`;
+  document.getElementById('appHealthTransactions').textContent =
+    `${transactionRows.toLocaleString()} / ${Number.isFinite(totalTransactions)
+      ? totalTransactions.toLocaleString()
+      : dashboardTransactionCountStatus === 'loading' ? 'checking' : 'unavailable'}`;
+  document.getElementById('appHealthProducts').textContent =
+    (Array.isArray(menu) ? menu.length : 0).toLocaleString();
 
 }
 

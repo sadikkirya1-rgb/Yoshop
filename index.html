@@ -1915,9 +1915,11 @@
             <div class="dashboard-health-content">
               <div id="deviceHealthMeter" class="dashboard-health-meter" role="img" aria-label="Device capability unavailable"><span id="deviceHealthScore">N/A</span></div>
               <dl class="dashboard-health-details">
-                <div><dt>CPU threads</dt><dd id="deviceHealthCpu">Unavailable</dd></div>
-                <div><dt>Memory</dt><dd id="deviceHealthMemory">Unavailable</dd></div>
+                <div><dt>Logical CPU threads</dt><dd id="deviceHealthCpu">Unavailable</dd></div>
+                <div><dt>Memory estimate</dt><dd id="deviceHealthMemory">Unavailable</dd></div>
                 <div><dt>Display</dt><dd id="deviceHealthDisplay">Unavailable</dd></div>
+                <div><dt>Browser storage</dt><dd id="deviceHealthStorage">Measuring</dd></div>
+                <div><dt>Storage persistence</dt><dd id="deviceHealthPersistence">Measuring</dd></div>
               </dl>
             </div>
           </article>
@@ -1932,7 +1934,7 @@
                 <div><dt>Status</dt><dd id="networkHealthStatus">Checking</dd></div>
                 <div><dt>Network type</dt><dd id="networkHealthType">Unavailable</dd></div>
                 <div><dt>Download estimate</dt><dd id="networkHealthDownlink">Measuring</dd></div>
-                <div><dt>Upload rate</dt><dd id="networkHealthUplink">Not exposed by browser</dd></div>
+                <div><dt>Sync queue</dt><dd id="networkHealthSyncQueue">Checking</dd></div>
                 <div><dt>YoShop endpoint response</dt><dd id="networkHealthLatency">Measuring</dd></div>
                 <div><dt>Last cloud sync</dt><dd id="networkHealthSync">Not measured</dd></div>
               </dl>
@@ -1947,8 +1949,9 @@
               <div id="appHealthMeter" class="dashboard-health-meter" role="img" aria-label="App performance unavailable"><span id="appHealthScore">N/A</span></div>
               <dl class="dashboard-health-details">
                 <div><dt>Dashboard refresh</dt><dd id="appHealthRefresh">Measuring</dd></div>
-                <div><dt>Page load</dt><dd id="appHealthLoad">Measuring</dd></div>
-                <div><dt>Loaded shop rows</dt><dd id="appHealthRows">0</dd></div>
+                <div><dt>Page load event</dt><dd id="appHealthLoad">Measuring</dd></div>
+                <div><dt>Transactions loaded / total</dt><dd id="appHealthTransactions">0 / …</dd></div>
+                <div><dt>Products in memory</dt><dd id="appHealthProducts">0</dd></div>
               </dl>
             </div>
           </article>
