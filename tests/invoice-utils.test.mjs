@@ -168,9 +168,13 @@ test('dashboard calculations yield and cancel stale work while aggregating chart
   assert.match(appSource, /calculateDashboardRevenueMetricsInChunks\(/);
   assert.match(appSource, /calculateDashboardPaymentMethodTotalsInChunks\(/);
   assert.match(appSource, /summarizeDashboardInvoicesInChunks\(/);
+  assert.match(appSource, /function markAppDataReady\(\)/);
+  assert.match(appSource, /dashboardLastSectionReadyDurationMs = performance\.now\(\) - sectionReadyStartedAt/);
   assert.match(indexHtml, /id="networkHealthSyncQueue"/);
   assert.doesNotMatch(indexHtml, /id="networkHealthUplink"/);
   assert.match(indexHtml, /id="deviceHealthStorage"/);
+  assert.match(indexHtml, /id="appHealthReady"/);
+  assert.match(indexHtml, /id="appHealthSectionReady"/);
   assert.match(indexHtml, /id="appHealthTransactions"/);
   assert.match(indexHtml, /id="appHealthProducts"/);
 });

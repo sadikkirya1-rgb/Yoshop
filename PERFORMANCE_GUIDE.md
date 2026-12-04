@@ -140,7 +140,9 @@ Visible-row pagination reduces DOM work, but does not by itself limit the amount
 - Device diagnostics include estimated browser-origin storage usage/quota and
   whether storage persistence is granted. App diagnostics show transaction
   counts against the transaction total and the number of products in memory,
-  rather than comparing mixed entity counts with a transaction-only total.
+  rather than comparing mixed entity counts with a transaction-only total. App
+  performance also reports time from shop sync initialization to initial shop
+  data readiness and the most recent navigation section's render-ready duration.
 
 ### 4. Query Optimization
 

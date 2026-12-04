@@ -1279,6 +1279,10 @@ async function mirrorEnterpriseRecordsToLocalStores(options = {}) {
 }
 
 let isInitialLoadComplete = false; // Safety flag to prevent overwriting cloud data on startup
+let shopDataLoadStartedAt = null;
+let dashboardAppReadyDurationMs = null;
+let dashboardLastSectionReadyDurationMs = null;
+let dashboardLastSectionReadyName = null;
 let isMonitoringMode = false; // Tracks if App Admin has activated monitoring context
 
 const defaultAppAdminSettings = {
@@ -1289,6 +1293,15 @@ const defaultAppAdminSettings = {
 };
 let appAdminSettings = { ...defaultAppAdminSettings };
 let editingAdminEmail = null;
+
+function markAppDataReady() {
+  isInitialLoadComplete = true;
+  if (dashboardAppReadyDurationMs === null) {
+    dashboardAppReadyDurationMs = performance.now() - (shopDataLoadStartedAt ?? performance.now());
+    const appReadyEl = document.getElementById('appHealthReady');
+    if (appReadyEl) appReadyEl.textContent = `${(dashboardAppReadyDurationMs / 1000).toFixed(2)} s`;
+  }
+}
 
 let syncFailureCount = 0;
 let backgroundSyncTimer = null;
@@ -7532,6 +7545,7 @@ async function showTab(tabId, btn) {
     return showAppAlert("Access Denied: You do not have permission to open this section.", 'Access Denied');
   }
 
+  const sectionReadyStartedAt = performance.now();
   playClickSound();
   document.querySelectorAll('section').forEach(sec => {
     sec.classList.remove('active');
@@ -7666,7 +7680,15 @@ async function showTab(tabId, btn) {
     showActionToast('Could not open this section. Please try again.', 'error');
   } finally {
     loadingStatus?.remove();
-    if (renderId === activeTabRenderId) activeSection?.removeAttribute('aria-busy');
+    if (renderId === activeTabRenderId) {
+      activeSection?.removeAttribute('aria-busy');
+      dashboardLastSectionReadyDurationMs = performance.now() - sectionReadyStartedAt;
+      dashboardLastSectionReadyName = btn?.textContent?.trim().replace(/\s+/g, ' ') || tabId;
+      const sectionReadyEl = document.getElementById('appHealthSectionReady');
+      if (sectionReadyEl) {
+        sectionReadyEl.textContent = `${dashboardLastSectionReadyName} · ${Math.round(dashboardLastSectionReadyDurationMs)} ms`;
+      }
+    }
   }
 }
 
@@ -16073,6 +16095,15 @@ function updateDashboardHealthCards() {
   document.getElementById('appHealthLoad').textContent = pageLoadMs !== null
     ? `${(pageLoadMs / 1000).toFixed(2)} s`
     : 'Unavailable';
+  document.getElementById('appHealthReady').textContent = Number.isFinite(dashboardAppReadyDurationMs)
+    ? `${(dashboardAppReadyDurationMs / 1000).toFixed(2)} s`
+    : 'Measuring';
+  const sectionReadyEl = document.getElementById('appHealthSectionReady');
+  if (sectionReadyEl) {
+    sectionReadyEl.textContent = Number.isFinite(dashboardLastSectionReadyDurationMs)
+      ? `${dashboardLastSectionReadyName} · ${Math.round(dashboardLastSectionReadyDurationMs)} ms`
+      : 'Measuring';
+  }
   const uid = getEffectiveUid();
   loadDashboardTransactionTotalCount(uid);
   const transactionRows = Array.isArray(transactions) ? transactions.length : 0;
@@ -24413,6 +24444,10 @@ function setupEnterpriseRecordCollectionSync(uid) {
   unsubscribeEnterpriseRecordSyncs.push(setupPagedProductSync(uid));
 }
 function setupRealTimeSync(uid) {
+  if (shopDataLoadStartedAt === null && dashboardAppReadyDurationMs === null) {
+    shopDataLoadStartedAt = performance.now();
+  }
+
   // Skip cloud sync on first load after reset
   const resetGuardValue = readResetGuard();
   if (resetGuardValue === 'true') {
@@ -24420,13 +24455,13 @@ function setupRealTimeSync(uid) {
     clearResetGuard();
     sessionStorage.removeItem('skipCloudSyncOnNextLoad');
     localStorage.removeItem('skipCloudSyncOnNextLoad');
-    isInitialLoadComplete = true;
+    markAppDataReady();
     return;
   }
 
   if (!dbFirestore) {
     console.warn("🔴 Firestore not initialized, skipping real-time sync");
-    isInitialLoadComplete = true; // Allow local-only operation
+    markAppDataReady(); // Allow local-only operation
     return;
   }
 
@@ -24656,7 +24691,7 @@ function setupRealTimeSync(uid) {
                   }
 
                   // Mark initial load as complete
-                  isInitialLoadComplete = true;
+                  markAppDataReady();
 
                   await saveData(false, { skipEnterpriseMirror: true });
 
@@ -24700,20 +24735,20 @@ function setupRealTimeSync(uid) {
         } else {
           // Document doesn't exist on cloud yet
           console.log('📝 [SYNC] No cloud data found, user can create new data');
-          isInitialLoadComplete = true;
+          markAppDataReady();
         }
       },
       (error) => {
         captureError('SYNC_LISTENER', error, { uid });
         handleFirebaseError(error, "Real-Time Sync Listener", `users/${uid}/data/shop_profile`);
         console.log('Falling back to local-only mode. You can still use the app offline.');
-        isInitialLoadComplete = true; // Don't block local work if cloud fails
+        markAppDataReady(); // Don't block local work if cloud fails
       }
     );
   } catch (error) {
     captureError('SYNC_SETUP', error, { uid });
     console.warn("🟡 [SYNC] Error setting up real-time sync:", error.message);
-    isInitialLoadComplete = true; // Allow offline operation
+    markAppDataReady(); // Allow offline operation
   }
 }
 
