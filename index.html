@@ -166,33 +166,41 @@
     <div class="custom-modal-card payment-modal-content transaction-edit-modal-content">
       <h3>Edit Invoice</h3>
       <div class="transaction-edit-details">
-        <label>Invoice Date
-          <input id="transactionEditDate" type="datetime-local" onchange="updateTransactionEditDetails('date', this.value)">
+        <label>
+          <span class="transaction-edit-field-label">Invoice Date</span>
+          <input id="transactionEditDate" type="datetime-local" aria-label="Invoice Date" onchange="updateTransactionEditDetails('date', this.value)">
         </label>
-        <label>Customer
-          <select id="transactionEditCustomerName" onchange="updateTransactionEditDetails('customerId', this.value)">
+        <label>
+          <span class="transaction-edit-field-label">Customer</span>
+          <select id="transactionEditCustomerName" aria-label="Customer" onchange="updateTransactionEditDetails('customerId', this.value)">
             <option value="">Walk-in Customer</option>
           </select>
         </label>
-        <label>Customer Phone
-          <input id="transactionEditCustomerPhone" type="tel" onchange="updateTransactionEditDetails('customerPhone', this.value)">
+        <label>
+          <span class="transaction-edit-field-label">Customer Phone</span>
+          <input id="transactionEditCustomerPhone" type="tel" placeholder="Customer Phone" aria-label="Customer Phone" onchange="updateTransactionEditDetails('customerPhone', this.value)">
         </label>
-        <label>Customer Address
-          <input id="transactionEditCustomerAddress" type="text" onchange="updateTransactionEditDetails('customerAddress', this.value)">
+        <label>
+          <span class="transaction-edit-field-label">Customer Address</span>
+          <input id="transactionEditCustomerAddress" type="text" placeholder="Customer Address" aria-label="Customer Address" onchange="updateTransactionEditDetails('customerAddress', this.value)">
         </label>
-        <label>Sales By
-          <select id="transactionEditServedBy" onchange="updateTransactionEditDetails('servedBy', this.value)">
+        <label>
+          <span class="transaction-edit-field-label">Sales By</span>
+          <select id="transactionEditServedBy" aria-label="Sales By" onchange="updateTransactionEditDetails('servedBy', this.value)">
             <option value="">Select staff</option>
           </select>
         </label>
-        <label>Reference / Table
-          <input id="transactionEditTableNo" type="text" onchange="updateTransactionEditDetails('tableNo', this.value)">
+        <label>
+          <span class="transaction-edit-field-label">Reference / Table</span>
+          <input id="transactionEditTableNo" type="text" placeholder="Reference / Table" aria-label="Reference / Table" onchange="updateTransactionEditDetails('tableNo', this.value)">
         </label>
-        <label>Payment Method
-          <input id="transactionEditPaymentMethod" type="text" onchange="updateTransactionEditDetails('paymentMethod', this.value)">
+        <label>
+          <span class="transaction-edit-field-label">Payment Method</span>
+          <input id="transactionEditPaymentMethod" type="text" placeholder="Payment Method" aria-label="Payment Method" onchange="updateTransactionEditDetails('paymentMethod', this.value)">
         </label>
-        <label>Order Status
-          <select id="transactionEditStatus" onchange="updateTransactionEditDetails('orderStatus', this.value)">
+        <label>
+          <span class="transaction-edit-field-label">Order Status</span>
+          <select id="transactionEditStatus" aria-label="Order Status" onchange="updateTransactionEditDetails('orderStatus', this.value)">
             <option value="draft">Draft</option>
             <option value="pending">Pending</option>
             <option value="in_progress">In Progress</option>
@@ -201,39 +209,51 @@
             <option value="canceled">Canceled</option>
           </select>
         </label>
-        <label>Order Type
-          <select id="transactionEditOrderType" onchange="updateTransactionEditDetails('orderType', this.value)">
+        <label>
+          <span class="transaction-edit-field-label">Order Type</span>
+          <select id="transactionEditOrderType" aria-label="Order Type" onchange="updateTransactionEditDetails('orderType', this.value)">
             <option value="product">Product</option>
             <option value="service">Service</option>
           </select>
         </label>
-        <label>Amount Paid
-          <input id="transactionEditAmountPaid" type="number" min="0" step="0.01" onchange="updateTransactionEditDetails('amountPaid', this.value)">
+        <label>
+          <span class="transaction-edit-field-label">Amount Paid</span>
+          <input id="transactionEditAmountPaid" type="number" min="0" step="0.01" placeholder="Amount Paid" aria-label="Amount Paid" onchange="updateTransactionEditDetails('amountPaid', this.value)">
         </label>
-        <label>Delivery Fee
-          <input id="transactionEditDeliveryFeeInput" type="number" min="0" step="0.01" onchange="updateTransactionEditDetails('deliveryFee', this.value)">
+        <label>
+          <span class="transaction-edit-field-label">Delivery Fee</span>
+          <input id="transactionEditDeliveryFeeInput" type="number" min="0" step="0.01" placeholder="Delivery Fee" aria-label="Delivery Fee" onchange="updateTransactionEditDetails('deliveryFee', this.value)">
         </label>
-        <label>Discount
-          <input id="transactionEditDiscountInput" type="number" min="0" step="0.01" onchange="updateTransactionEditDetails('discount', this.value)">
+        <label>
+          <span class="transaction-edit-field-label">Discount</span>
+          <input id="transactionEditDiscountInput" type="number" min="0" step="0.01" placeholder="Discount" aria-label="Discount" onchange="updateTransactionEditDetails('discount', this.value)">
         </label>
-        <label>Tax Rate (%)
-          <input id="transactionEditTaxRate" type="number" min="0" step="0.01" onchange="updateTransactionEditDetails('taxRate', this.value)">
+        <label>
+          <span class="transaction-edit-field-label">Tax Rate (%)</span>
+          <input id="transactionEditTaxRate" type="number" min="0" step="0.01" placeholder="Tax Rate (%)" aria-label="Tax Rate (%)" onchange="updateTransactionEditDetails('taxRate', this.value)">
         </label>
-        <label>Pickup Date
-          <input id="transactionEditPickupDate" type="date" onchange="updateTransactionEditDetails('pickupDate', this.value)">
+        <label>
+          <span class="transaction-edit-field-label">Pickup Date</span>
+          <input id="transactionEditPickupDate" type="date" aria-label="Pickup Date" onchange="updateTransactionEditDetails('pickupDate', this.value)">
         </label>
-        <label>Dropoff Date
-          <input id="transactionEditDropoffDate" type="date" onchange="updateTransactionEditDetails('dropoffDate', this.value)">
+        <label>
+          <span class="transaction-edit-field-label">Dropoff Date</span>
+          <input id="transactionEditDropoffDate" type="date" aria-label="Dropoff Date" onchange="updateTransactionEditDetails('dropoffDate', this.value)">
         </label>
-        <label>Service Duration
-          <input id="transactionEditDuration" type="text" onchange="updateTransactionEditDetails('duration', this.value)">
-        </label>
-        <label class="transaction-edit-wide">Invoice Note
-          <textarea id="transactionEditNote" rows="2" onchange="updateTransactionEditDetails('note', this.value)"></textarea>
-        </label>
-        <label class="transaction-edit-wide">Service Notes
-          <textarea id="transactionEditServiceNotes" rows="2" onchange="updateTransactionEditDetails('serviceNotes', this.value)"></textarea>
-        </label>
+        <div class="transaction-edit-inline-notes">
+          <label>
+            <span class="transaction-edit-field-label">Service Duration</span>
+            <input id="transactionEditDuration" type="text" placeholder="Service Duration" aria-label="Service Duration" onchange="updateTransactionEditDetails('duration', this.value)">
+          </label>
+          <label>
+            <span class="transaction-edit-field-label">Invoice Note</span>
+            <textarea id="transactionEditNote" rows="2" placeholder="Invoice Note" aria-label="Invoice Note" onchange="updateTransactionEditDetails('note', this.value)"></textarea>
+          </label>
+          <label>
+            <span class="transaction-edit-field-label">Service Notes</span>
+            <textarea id="transactionEditServiceNotes" rows="2" placeholder="Service Notes" aria-label="Service Notes" onchange="updateTransactionEditDetails('serviceNotes', this.value)"></textarea>
+          </label>
+        </div>
       </div>
       <div class="transaction-edit-product-toolbar">
         <button type="button" class="btn" onclick="toggleTransactionProductForm()">➕ Add Product</button>

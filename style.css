@@ -4696,8 +4696,28 @@ section#menuTab.active {
   font-weight: 600;
 }
 
-.transaction-edit-details .transaction-edit-wide {
+.transaction-edit-field-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.transaction-edit-inline-notes {
   grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(150px, 0.8fr) repeat(2, minmax(220px, 1fr));
+  gap: 10px;
+  align-items: stretch;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.transaction-edit-inline-notes label {
+  min-width: 0;
 }
 
 .transaction-edit-details input,
@@ -4730,6 +4750,12 @@ section#menuTab.active {
 .transaction-edit-items {
   max-height: 52vh;
   overflow: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-gutter: stable;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--card);
   margin: 12px 0;
 }
 
@@ -4743,7 +4769,13 @@ section#menuTab.active {
 }
 
 .transaction-edit-header {
-  padding: 0 0 6px;
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  padding: 8px 6px;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--card);
   color: #475569;
   font-size: 0.72rem;
   font-weight: 700;
@@ -4751,8 +4783,13 @@ section#menuTab.active {
 }
 
 .transaction-edit-row {
-  padding: 7px 0;
+  padding: 7px 6px;
   border-top: 1px solid rgba(0, 0, 0, 0.08);
+  background: var(--card);
+}
+
+.transaction-edit-row:nth-child(even) {
+  background: rgba(148, 163, 184, 0.06);
 }
 
 .transaction-edit-row input,
@@ -4760,10 +4797,12 @@ section#menuTab.active {
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
-  padding: 7px 6px;
-  border: 1px solid #cbd5e1;
-  border-radius: 5px;
-  background: #fff;
+  min-height: 38px;
+  padding: 8px 7px;
+  border: 1px solid #94a3b8;
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--text);
 }
 
 .transaction-edit-summary {
@@ -4914,6 +4953,24 @@ section#menuTab.active {
 }
 
 @media (max-width: 700px) {
+  .transaction-edit-modal-content {
+    width: calc(100vw - 12px);
+    max-width: calc(100vw - 12px);
+    max-height: calc(100dvh - 12px);
+  }
+
+  .transaction-edit-details {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .transaction-edit-inline-notes {
+    grid-template-columns: repeat(3, minmax(180px, 1fr));
+  }
+
+  .transaction-edit-items {
+    max-height: min(42vh, 360px);
+  }
+
   .transaction-edit-summary {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

@@ -13374,9 +13374,9 @@ function renderTransactionEditItems() {
     return `<div class="transaction-edit-row">
       <select aria-label="Product" onchange="updateTransactionEditItem(${index}, 'name', this.value)">${options}</select>
       <input type="text" aria-label="Unit" placeholder="Unit" value="${escapeHtml(item.unit || '')}" onchange="updateTransactionEditItem(${index}, 'unit', this.value)">
-      <input type="number" aria-label="Quantity" min="0" step="1" value="${Math.max(0, parseInt(item.qty, 10) || 0)}" onchange="updateTransactionEditItem(${index}, 'qty', this.value)">
-      <input type="number" aria-label="Unit price" min="0" step="0.01" value="${Math.max(0, Number(item.basePrice ?? item.price ?? 0)).toFixed(2)}" onchange="updateTransactionEditItem(${index}, 'price', this.value)">
-      <input type="number" aria-label="Discount" min="0" step="0.01" value="${Math.max(0, Number(item.discountAmount || 0)).toFixed(2)}" onchange="updateTransactionEditItem(${index}, 'discountAmount', this.value)">
+      <input type="number" aria-label="Quantity" placeholder="Qty" min="0" step="1" value="${Math.max(0, parseInt(item.qty, 10) || 0)}" onchange="updateTransactionEditItem(${index}, 'qty', this.value)">
+      <input type="number" aria-label="Unit price" placeholder="Unit price" min="0" step="0.01" value="${Math.max(0, Number(item.basePrice ?? item.price ?? 0)).toFixed(2)}" onchange="updateTransactionEditItem(${index}, 'price', this.value)">
+      <input type="number" aria-label="Discount" placeholder="Discount" min="0" step="0.01" value="${Math.max(0, Number(item.discountAmount || 0)).toFixed(2)}" onchange="updateTransactionEditItem(${index}, 'discountAmount', this.value)">
       <input type="text" aria-label="Item notes" placeholder="Notes" value="${escapeHtml(item.notes || '')}" onchange="updateTransactionEditItem(${index}, 'notes', this.value)">
       <strong>${getCurrencySymbol()}${formatCurrency(Math.max(0, (Number(item.qty || 0) * Number(item.basePrice ?? item.price ?? 0)) - Number(item.discountAmount || 0)))}</strong>
       <button type="button" class="icon-btn" title="Remove item" onclick="removeTransactionEditItem(${index})">&times;</button>
