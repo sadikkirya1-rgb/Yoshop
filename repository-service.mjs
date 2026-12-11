@@ -230,7 +230,21 @@ export function createRepositoryService(options = {}) {
 
             try {
               console.log('[SYNC] Processing action:', action.id, action.entityType, action.payload && (action.payload.recordId || action.payload.id));
-              await cloudSyncHandler(action);
+              const timeoutMs = Number(options.syncTimeoutMs) || 45_000;
+              await Promise.race([
+                Promise.resolve().then(() => cloudSyncHandler(action)),
+                new Promise((_, reject) => {
+                  const timeoutId = setTimeout(() => {
+                    const timeoutError = new Error(`Cloud sync timed out after ${timeoutMs}ms.`);
+                    timeoutError.code = 'deadline-exceeded';
+                    reject(timeoutError);
+                  }, timeoutMs);
+                  action.__syncTimeoutId = timeoutId;
+                })
+              ]).finally(() => {
+                if (action.__syncTimeoutId) clearTimeout(action.__syncTimeoutId);
+                delete action.__syncTimeoutId;
+              });
               await repository.markSyncActionProcessed(action.id);
               results[actionIndex] = { id: action.id, status: 'processed' };
               console.log('[SYNC] Processed action:', action.id);

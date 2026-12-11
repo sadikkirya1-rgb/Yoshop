@@ -1,0 +1,21 @@
+name: Daily Firestore backup
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_BACKUP_CREDENTIALS }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - run: scripts/backup-firestore.sh yoshop-b502f "${{ secrets.FIRESTORE_BACKUP_BUCKET }}" "daily/${{ github.run_id }}"

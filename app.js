@@ -2144,11 +2144,17 @@ async function initDB(userId = 'guest') {
           syncStatus: 'synced',
           lastSyncAt: new Date().toISOString()
         };
-        await setDoc(
-          doc(dbFirestore, ...getSyncQueueDocumentPath(currentUser.uid, action.id)),
-          sanitizeForFirestore(syncReceipt),
-          { merge: true }
-        );
+        try {
+          await setDoc(
+            doc(dbFirestore, ...getSyncQueueDocumentPath(currentUser.uid, action.id)),
+            sanitizeForFirestore(syncReceipt),
+            { merge: true }
+          );
+        } catch (receiptError) {
+          // The source write was confirmed first. A receipt write failure must not
+          // requeue or duplicate the business operation.
+          console.warn('[SYNC] Cloud write confirmed, but sync receipt could not be saved:', receiptError);
+        }
       }
     }
   });
@@ -6168,13 +6174,13 @@ async function updateOnlineStatus() {
   updateSyncPendingNotification({ pendingCount, retryCount, manualRetryCount, oldestPendingAgeMs });
   renderSyncHealthPanel().catch(console.warn);
 
-  if (!navigator.onLine) {
+  if (typeof dashboardCloudReachable === 'boolean' && dashboardCloudReachable === false && pendingCount > 0) {
     renderSyncStatus({
       state: '🔴',
       label: pendingCount > 0 ? `${pendingCount} Pending` : 'Offline',
       title: pendingCount > 0
-        ? `Offline • ${pendingCount} change(s) saved locally and waiting to sync`
-        : 'Offline • local mode',
+        ? `Cloud unreachable • ${pendingCount} change(s) saved locally and retrying`
+        : 'Cloud unreachable • local mode',
       background: '#6b7280',
       showBadge: true
     });
@@ -15205,6 +15211,7 @@ let dashboardRefreshDurationMs = null;
 let dashboardNetworkLatencyMs = null;
 let dashboardNetworkProbeAt = 0;
 let dashboardNetworkProbeStatus = 'pending';
+let dashboardCloudReachable = null;
 let dashboardLastCloudSyncDurationMs = null;
 let dashboardLastCloudSyncAt = null;
 let dashboardLastCloudSyncProcessed = null;
@@ -15817,11 +15824,7 @@ function measureDashboardNetworkLatency() {
   if (window.location.hostname.endsWith('.github.dev')) {
     dashboardNetworkProbeStatus = 'not-supported';
     dashboardNetworkLatencyMs = null;
-    return;
-  }
-  if (!navigator.onLine) {
-    dashboardNetworkProbeStatus = 'unavailable';
-    dashboardNetworkLatencyMs = null;
+    dashboardCloudReachable = null;
     return;
   }
   if (Date.now() - dashboardNetworkProbeAt < 60000) return;
@@ -15842,10 +15845,16 @@ function measureDashboardNetworkLatency() {
       dashboardNetworkLatencyMs = performance.now() - startedAt;
       dashboardNetworkProbeStatus = 'measured';
     }
+    return currentUser && dbFirestore
+      ? getDoc(doc(dbFirestore, 'users', currentUser.uid, 'data', 'shop_profile'))
+      : null;
+  }).then(() => {
+    if (dashboardNetworkProbeAt === probeId) dashboardCloudReachable = true;
   }).catch(() => {
     if (dashboardNetworkProbeAt === probeId) {
       dashboardNetworkLatencyMs = null;
       dashboardNetworkProbeStatus = 'unavailable';
+      dashboardCloudReachable = false;
     }
   }).finally(() => {
     clearTimeout(timeout);

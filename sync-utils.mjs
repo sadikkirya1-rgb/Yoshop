@@ -170,6 +170,34 @@ export function getSyncQueueDocumentPath(uid, actionId) {
   return [...getSyncQueueCollectionPath(uid), actionId];
 }
 
+export function buildSyncIdempotencyKey(action = {}) {
+  const actionId = String(action.id || action.actionId || '').trim();
+  if (actionId) return actionId;
+
+  const entityType = String(action.entityType || 'change').trim();
+  const payloadId = String(action.payload?.recordId || action.payload?.id || action.recordId || '').trim();
+  return payloadId ? `${entityType}:${payloadId}` : `${entityType}:snapshot`;
+}
+
+export async function withSyncTimeout(operation, timeoutMs = 45_000) {
+  let timeoutId = null;
+  let timedOut = false;
+  const timeoutPromise = new Promise((_, reject) => {
+    timeoutId = setTimeout(() => {
+      timedOut = true;
+      const error = new Error(`Cloud sync timed out after ${Math.max(1, Number(timeoutMs) || 45_000)}ms.`);
+      error.code = 'deadline-exceeded';
+      reject(error);
+    }, Math.max(1_000, Number(timeoutMs) || 45_000));
+  });
+
+  try {
+    return await Promise.race([Promise.resolve().then(operation), timeoutPromise]);
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
+}
+
 export function shouldProtectEmptyOverwriteField(field, action = {}) {
   const protectedFields = new Set([
     'menu',

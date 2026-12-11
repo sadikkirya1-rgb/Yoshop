@@ -43,6 +43,7 @@ function createFakeRepository(initialState = {}) {
     async markSyncActionFailed(id, error) {
       const item = syncQueue.find((entry) => entry.id === id);
       if (item) {
+        item.syncStatus = 'retry';
         item.lastError = error instanceof Error ? error.message : String(error || 'Sync failed');
         item.lastErrorCode = error && typeof error === 'object' && error.code ? String(error.code) : '';
       }
@@ -237,6 +238,28 @@ test('createRepositoryService keeps transient sync errors pending so they can re
   assert.equal(queued[0].id, 'sync-999');
   assert.equal(queued[0].lastError, 'Failed to fetch');
   assert.equal(queued[0].lastErrorCode, 'unavailable');
+});
+
+test('createRepositoryService times out stalled cloud writes and keeps them queued', async () => {
+  const fakeRepository = createFakeRepository();
+  const service = createRepositoryService({
+    repository: fakeRepository,
+    syncTimeoutMs: undefined,
+    cloudSyncHandler: async () => new Promise(() => {})
+  });
+
+  await service.enqueueSyncAction({
+    id: 'sync-timeout',
+    entityType: 'customers',
+    payload: { id: 'customer-timeout' }
+  });
+
+  const results = await service.flushSyncQueue({ syncTimeoutMs: 1100 });
+  const queued = await fakeRepository.getSyncQueue();
+
+  assert.equal(results[0].status, 'pending');
+  assert.equal(results[0].errorCode, 'deadline-exceeded');
+  assert.equal(queued[0].syncStatus, 'retry');
 });
 
 test('createRepositoryService retries permanent failures only on explicit user request', async () => {

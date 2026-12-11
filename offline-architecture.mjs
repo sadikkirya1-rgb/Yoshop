@@ -1,4 +1,4 @@
-import { isRetryableSyncError } from './sync-utils.mjs';
+import { buildSyncIdempotencyKey, isRetryableSyncError } from './sync-utils.mjs';
 
 const DEFAULT_ENTITY_STORES = [
   'products',
@@ -365,7 +365,12 @@ export function calculatePendingSyncCount(queue = [], unsyncedTransactions = 0) 
 
 export function getSyncRetryDelayMs(retryCount = 1) {
   const attempt = Math.max(1, Math.floor(Number(retryCount) || 1));
-  return Math.min(1_000 * (2 ** Math.min(attempt - 1, 5)), 30 * 1000);
+  const baseDelay = Math.min(1_000 * (2 ** Math.min(attempt - 1, 6)), 60 * 1000);
+  const jitterWindow = Math.floor(baseDelay * 0.2);
+  const jitter = jitterWindow > 0
+    ? Math.floor(Math.random() * (jitterWindow * 2 + 1)) - jitterWindow
+    : 0;
+  return Math.max(1_000, Math.min(60_000, baseDelay + jitter));
 }
 
 function getSharedMemoryDatabase(dbName) {
@@ -463,13 +468,20 @@ export function createBusinessRepository(options = {}) {
     });
   };
 
-  const createActionEnvelope = (action) => createSyncEnvelope(action.entityType || 'snapshot', action.payload || action, {
+  const createActionEnvelope = (action) => {
+    const envelope = createSyncEnvelope(action.entityType || 'snapshot', action.payload || action, {
     businessId: action.businessId || userId,
     userId: action.userId || userId,
     staffId: action.staffId || 'system',
     updatedBy: action.updatedBy || userId,
     deviceId: action.deviceId || deviceId
-  });
+    });
+    envelope.idempotencyKey = buildSyncIdempotencyKey({
+      ...action,
+      id: envelope.id
+    });
+    return envelope;
+  };
 
   const enqueueEnvelopeInTransaction = (objectStore, envelope) => {
     const writeEnvelope = () => objectStore.put(envelope);
@@ -767,6 +779,7 @@ export function createBusinessRepository(options = {}) {
           current.attempts = retryCount;
           current.lastError = errorMessage;
           current.lastErrorCode = errorCode;
+          current.lastErrorCategory = retryable ? 'transient' : 'action-required';
           current.manualRetryRequired = !retryable;
           current.lastAttemptAt = now.toISOString();
           current.nextRetryAt = retryable

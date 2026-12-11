@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCloudDataHash, buildSettingsSyncPayload, buildTransactionSyncPayload, buildInvoiceNumber, normalizeInvoiceNumber, parseInvoiceSequence, getSyncQueueCollectionPath, getSyncQueueDocumentPath, shouldProtectEmptyOverwriteField, shouldApplyEmptyCloudSnapshot, mergeProtectedRecordArray, getPendingArraySnapshot, summarizeSyncResults, formatSyncWaitDuration, getSyncErrorGuidance, isRetryableSyncError } from '../sync-utils.mjs';
+import { buildCloudDataHash, buildSettingsSyncPayload, buildTransactionSyncPayload, buildInvoiceNumber, normalizeInvoiceNumber, parseInvoiceSequence, getSyncQueueCollectionPath, getSyncQueueDocumentPath, buildSyncIdempotencyKey, withSyncTimeout, shouldProtectEmptyOverwriteField, shouldApplyEmptyCloudSnapshot, mergeProtectedRecordArray, getPendingArraySnapshot, summarizeSyncResults, formatSyncWaitDuration, getSyncErrorGuidance, isRetryableSyncError } from '../sync-utils.mjs';
+
+test('sync idempotency keys are stable and timeout errors are retryable', async () => {
+  assert.equal(buildSyncIdempotencyKey({ id: 'sale-1', entityType: 'sales' }), 'sale-1');
+
+  await assert.rejects(
+    withSyncTimeout(() => new Promise(() => {}), 1001),
+    error => error.code === 'deadline-exceeded'
+  );
+});
 
 test('sync wait time is presented in readable units', () => {
   assert.equal(formatSyncWaitDuration(4_999), '4s');

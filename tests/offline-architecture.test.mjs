@@ -2,12 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createBusinessRepository, createEntityId, createSyncEnvelope, mergeSnapshotData, calculatePendingSyncCount, getSyncRetryDelayMs, SYNC_ACTION_LEASE_MS } from '../offline-architecture.mjs';
 
-test('sync retries start quickly, back off, and cap at thirty seconds', () => {
-  assert.equal(getSyncRetryDelayMs(1), 1_000);
-  assert.equal(getSyncRetryDelayMs(2), 2_000);
-  assert.equal(getSyncRetryDelayMs(5), 16_000);
-  assert.equal(getSyncRetryDelayMs(6), 30_000);
-  assert.equal(getSyncRetryDelayMs(99), 30_000);
+test('sync retries start quickly, back off with jitter, and cap at sixty seconds', () => {
+  assert.ok(getSyncRetryDelayMs(1) >= 800 && getSyncRetryDelayMs(1) <= 1_200);
+  assert.ok(getSyncRetryDelayMs(2) >= 1_600 && getSyncRetryDelayMs(2) <= 2_400);
+  assert.ok(getSyncRetryDelayMs(5) >= 12_800 && getSyncRetryDelayMs(5) <= 19_200);
+  assert.ok(getSyncRetryDelayMs(99) >= 48_000 && getSyncRetryDelayMs(99) <= 60_000);
 });
 
 test('markSyncActionFailed stores the next retry time instead of retrying immediately', async () => {
@@ -24,7 +23,7 @@ test('markSyncActionFailed stores the next retry time instead of retrying immedi
   assert.equal(failedAction.retryCount, 1);
   assert.equal(failedAction.lastError, 'network unavailable');
   assert.equal(failedAction.lastErrorCode, 'unavailable');
-  assert.equal(retryDelay, getSyncRetryDelayMs(1));
+  assert.ok(retryDelay >= 800 && retryDelay <= 1_200);
 });
 
 test('sync action claims are exclusive across repository instances and recover after lease expiry', async () => {
