@@ -5,7 +5,7 @@
   "start_url": "/",
   "scope": "/",
   "id": "/",
-  "version": "1.0.8",
+  "version": "1.0.11",
   "display": "standalone",
   "background_color": "#f82c33",
   "theme_color": "#f82c33",

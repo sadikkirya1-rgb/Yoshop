@@ -1,5 +1,5 @@
-const CACHE_NAME = 'yoshop-v145';
-const APP_VERSION = '1.0.8';
+const CACHE_NAME = 'yoshop-v149';
+const APP_VERSION = '1.0.11';
 const isGitHubPreview = self.location.hostname.endsWith('.github.dev');
 
 const APP_SHELL_URLS = [
@@ -13,23 +13,23 @@ const APP_SHELL_URLS = [
   '/order-display.css',
   '/order-display.js',
   '/kiosk.css',
-  '/kiosk.css?v=20261211-sync-v145',
+  '/kiosk.css?v=20261211-sync-v149',
   '/kiosk.js',
-  '/kiosk.js?v=20261211-sync-v145',
+  '/kiosk.js?v=20261211-sync-v149',
   '/service-queue-display.html',
-  '/service-queue-display.css?v=20261211-sync-v145',
-  '/service-queue-display-theme.css?v=20261211-sync-v145',
-  '/service-queue-display.js?v=20261211-sync-v145',
+  '/service-queue-display.css?v=20261211-sync-v149',
+  '/service-queue-display-theme.css?v=20261211-sync-v149',
+  '/service-queue-display.js?v=20261211-sync-v149',
   '/manifest.json',
   '/assetlinks.json',
 
   '/style.css',
-  '/style.css?v=20261211-sync-v145',
+  '/style.css?v=20261211-sync-v149',
   '/app.js',
-  '/app.js?v=20261211-sync-v145',
-  '/kiosk.css?v=20261211-sync-v145',
-  '/service-ticket-page.css?v=20261211-sync-v145',
-  '/kiosk.js?v=20261211-sync-v145',
+  '/app.js?v=20261211-sync-v149',
+  '/kiosk.css?v=20261211-sync-v149',
+  '/service-ticket-page.css?v=20261211-sync-v149',
+  '/kiosk.js?v=20261211-sync-v149',
   '/invoice-utils.mjs',
   '/business-mode-utils.mjs',
   '/clinic-utils.mjs',
@@ -61,13 +61,13 @@ const APP_SHELL_URLS = [
   'https://cdn.jsdelivr.net/npm/chart.js',
   'https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js',
 
-  'https://www.gstatic.com/firebasejs/12.13.0/firebase-app.js',
-  'https://www.gstatic.com/firebasejs/12.13.0/firebase-analytics.js',
-  'https://www.gstatic.com/firebasejs/12.13.0/firebase-firestore.js',
-  'https://www.gstatic.com/firebasejs/12.13.0/firebase-storage.js',
-  'https://www.gstatic.com/firebasejs/12.13.0/firebase-auth.js',
-  'https://www.gstatic.com/firebasejs/12.13.0/firebase-functions.js',
-  'https://www.gstatic.com/firebasejs/12.13.0/firebase-messaging.js'
+  'https://www.gstatic.com/firebasejs/13.5.0/firebase-app.js',
+  'https://www.gstatic.com/firebasejs/13.5.0/firebase-analytics.js',
+  'https://www.gstatic.com/firebasejs/13.5.0/firebase-firestore.js',
+  'https://www.gstatic.com/firebasejs/13.5.0/firebase-storage.js',
+  'https://www.gstatic.com/firebasejs/13.5.0/firebase-auth.js',
+  'https://www.gstatic.com/firebasejs/13.5.0/firebase-functions.js',
+  'https://www.gstatic.com/firebasejs/13.5.0/firebase-messaging.js'
 ];
 
 const OPTIONAL_LIBRARY_URLS = new Set([

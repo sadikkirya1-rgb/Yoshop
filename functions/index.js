@@ -10,7 +10,6 @@
 const {setGlobalOptions} = require("firebase-functions");
 const {onCall, HttpsError} = require("firebase-functions/v2/https");
 const {onSchedule} = require("firebase-functions/v2/scheduler");
-const {defineSecret, defineString} = require("firebase-functions/params");
 const functionsV1 = require("firebase-functions/v1");
 const admin = require("firebase-admin");
 const {getFirestore} = require("firebase-admin/firestore");
@@ -25,10 +24,6 @@ const bucket = admin.storage().bucket();
 
 const MASTER_ADMIN_UID = "Y0N3Ny1AX9VZEQb6AdRwhK8xpkg2";
 const MASTER_ADMIN_EMAIL = "sadikkirya@gmail.com";
-const SENDGRID_API_KEY = defineSecret("SENDGRID_API_KEY");
-const FIRESTORE_BACKUP_BUCKET = defineString("FIRESTORE_BACKUP_BUCKET", {
-	default: "yoshop-b502f.firebasestorage.app"
-});
 const callableOptions = {
 	region: "us-central1",
 	// Callable handlers still enforce Firebase Auth and operation-level permissions.
@@ -125,8 +120,7 @@ exports.deleteAccountCompletely = onCall(callableOptions, async (request) => {
 });
 
 exports.sendCustomerNotificationEmail = onCall({
-	...callableOptions,
-	secrets: [SENDGRID_API_KEY]
+	...callableOptions
 }, async (request) => {
 	if (!request.auth) {
 		throw new HttpsError("unauthenticated", "You must be signed in to send customer emails.");
@@ -144,7 +138,7 @@ exports.sendCustomerNotificationEmail = onCall({
 		throw new HttpsError("invalid-argument", "A message body is required.");
 	}
 
-	const sendgridApiKey = SENDGRID_API_KEY.value();
+	const sendgridApiKey = String(process.env.SENDGRID_API_KEY || "").trim();
 	const fromEmail = String(request.data?.fromEmail || process.env.EMAIL_FROM || "").trim();
 
 	if (!sendgridApiKey) {
@@ -410,7 +404,7 @@ exports.backupFirestoreDatabase = onSchedule({
 	const outputUriPrefix = buildFirestoreBackupPrefix({
 		projectId,
 		databaseId,
-		bucket: FIRESTORE_BACKUP_BUCKET.value(),
+		bucket: String(process.env.FIRESTORE_BACKUP_BUCKET || "yoshop-b502f.firebasestorage.app").trim(),
 		timestamp: new Date().toISOString().replace(/[:.]/g, "-"),
 		backupId: require("crypto").randomUUID()
 	});

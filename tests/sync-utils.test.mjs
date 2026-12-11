@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCloudDataHash, buildSettingsSyncPayload, buildTransactionSyncPayload, buildInvoiceNumber, normalizeInvoiceNumber, parseInvoiceSequence, getSyncQueueCollectionPath, getSyncQueueDocumentPath, buildSyncIdempotencyKey, withSyncTimeout, shouldProtectEmptyOverwriteField, shouldApplyEmptyCloudSnapshot, mergeProtectedRecordArray, getPendingArraySnapshot, summarizeSyncResults, formatSyncWaitDuration, getSyncErrorGuidance, isRetryableSyncError } from '../sync-utils.mjs';
+import { readFileSync } from 'node:fs';
+import { buildCloudDataHash, buildSettingsSyncPayload, buildTransactionSyncPayload, buildInvoiceNumber, normalizeInvoiceNumber, parseInvoiceSequence, getSyncQueueCollectionPath, getSyncQueueDocumentPath, buildSyncIdempotencyKey, withSyncTimeout, shouldProtectEmptyOverwriteField, shouldApplyEmptyCloudSnapshot, mergeProtectedRecordArray, getPendingArraySnapshot, summarizeSyncResults, formatSyncWaitDuration, getSyncErrorGuidance, isRetryableSyncError, isFirestoreInternalAssertionError } from '../sync-utils.mjs';
 
 test('sync idempotency keys are stable and timeout errors are retryable', async () => {
   assert.equal(buildSyncIdempotencyKey({ id: 'sale-1', entityType: 'sales' }), 'sale-1');
@@ -26,6 +27,51 @@ test('sync failure guidance maps common Firebase and network errors', () => {
 test('permanent Firebase errors wait for user action instead of retrying automatically', () => {
   assert.equal(isRetryableSyncError(Object.assign(new Error('Access denied'), { code: 'permission-denied' })), false);
   assert.equal(isRetryableSyncError(new Error('network unavailable')), true);
+});
+
+test('Firestore failed-precondition conflicts are retried after a fresh merge read', () => {
+  assert.equal(
+    isRetryableSyncError(Object.assign(new Error('document update conflict'), { code: 'failed-precondition' })),
+    true
+  );
+  assert.match(
+    getSyncErrorGuidance('failed-precondition', 'document update conflict'),
+    /refresh and retry/
+  );
+});
+
+test('Firestore internal write-stream assertions are detected and remain retryable', () => {
+  const assertion = new Error(
+    'FIRESTORE (12.13.0) INTERNAL ASSERTION FAILED: Unexpected state (ID: da08)'
+  );
+  assert.equal(isFirestoreInternalAssertionError(assertion), true);
+  assert.equal(isRetryableSyncError(assertion), true);
+  assert.match(
+    getSyncErrorGuidance('', assertion.message),
+    /restart its connection/
+  );
+});
+
+test('app shell and service worker use one current Firebase SDK generation', () => {
+  const files = [
+    'app.js',
+    'kiosk.js',
+    'order-status.js',
+    'order-display.js',
+    'service-queue-display.js',
+    'sw.js'
+  ];
+  for (const file of files) {
+    const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /firebasejs\/12\.13\.0/, file);
+  }
+});
+
+test('sync status uses cross-platform CSS dots instead of emoji glyphs', () => {
+  const appSource = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+  const styleSource = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
+  assert.match(appSource, /sync-status-dot--\$\{statusColor\}/);
+  assert.match(styleSource, /\.sync-status-dot--green\s*\{\s*background:\s*#16a34a;/);
 });
 
 test('cloud profile hash detects expense value and date changes', () => {

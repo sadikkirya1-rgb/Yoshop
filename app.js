@@ -1,18 +1,18 @@
 // Import the functions you need from the SDKs you need
-import { initializeApp } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-app.js";
-import { getAnalytics } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-analytics.js";
+import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-app.js";
+import { getAnalytics } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-analytics.js";
 // TODO: Add SDKs for Firebase products that you want to use
 // https://firebase.google.com/docs/web/setup#available-libraries
 
-import { getFirestore, doc, setDoc, getDoc, updateDoc, onSnapshot, collection, collectionGroup, query, orderBy, documentId, limit, startAfter, getDocs, getCountFromServer, deleteDoc, deleteField, where, arrayUnion, Timestamp, writeBatch, runTransaction } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-firestore.js";
-import { getStorage, ref, uploadString, getDownloadURL } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-storage.js";
-import { getAuth, signInWithPopup, signInWithRedirect, GoogleAuthProvider, onAuthStateChanged, signOut, createUserWithEmailAndPassword, signInWithEmailAndPassword, sendPasswordResetEmail, linkWithCredential, EmailAuthProvider, updatePassword, reauthenticateWithCredential, updateProfile } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-auth.js";
-import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-functions.js";
-import { getMessaging, getToken, deleteToken, isSupported, onMessage } from "https://www.gstatic.com/firebasejs/12.13.0/firebase-messaging.js";
+import { getFirestore, terminate, doc, setDoc, getDoc, updateDoc, onSnapshot, collection, collectionGroup, query, orderBy, documentId, limit, startAfter, getDocs, getCountFromServer, deleteDoc, deleteField, where, arrayUnion, Timestamp, writeBatch } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-firestore.js";
+import { getStorage, ref, uploadString, getDownloadURL } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-storage.js";
+import { getAuth, signInWithPopup, signInWithRedirect, GoogleAuthProvider, onAuthStateChanged, signOut, createUserWithEmailAndPassword, signInWithEmailAndPassword, sendPasswordResetEmail, linkWithCredential, EmailAuthProvider, updatePassword, reauthenticateWithCredential, updateProfile } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-auth.js";
+import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-functions.js";
+import { getMessaging, getToken, deleteToken, isSupported, onMessage } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-messaging.js";
 import { createBusinessRepository, createSyncEnvelope, mergeSnapshotData, createEntityId, calculatePendingSyncCount, shouldCountPendingSyncItem } from './offline-architecture.mjs';
 import { createAuditEvent, limitAuditTrail, pruneExpiredAuditEntries, acquireRecordLock, releaseRecordLock } from './audit-utils.mjs';
 import { getConfiguredAdminEntries as getConfiguredAdminEntriesFromUtils, getSubscriptionMeta, isAppAdminRestrictedIdentity, mapWithConcurrency } from './admin-utils.mjs';
-import { buildSettingsSyncPayload, buildTransactionSyncPayload, buildCloudDataHash, getSyncQueueDocumentPath, shouldProtectEmptyOverwriteField, shouldApplyEmptyCloudSnapshot, mergeProtectedRecordArray, getPendingArraySnapshot, summarizeSyncResults, formatSyncWaitDuration, getSyncErrorGuidance, SYNC_SLOW_WARNING_MS, SYNC_STALLED_WARNING_MS } from './sync-utils.mjs';
+import { buildSettingsSyncPayload, buildTransactionSyncPayload, buildCloudDataHash, getSyncQueueDocumentPath, shouldProtectEmptyOverwriteField, shouldApplyEmptyCloudSnapshot, mergeProtectedRecordArray, getPendingArraySnapshot, summarizeSyncResults, formatSyncWaitDuration, getSyncErrorGuidance, isFirestoreInternalAssertionError, SYNC_SLOW_WARNING_MS, SYNC_STALLED_WARNING_MS } from './sync-utils.mjs';
 import { DEFAULT_LOYALTY_SETTINGS, getLoyaltySummary, calculateLoyaltyRedemption, reconcileLoyaltyTransaction, reconcileLoyaltyPayment } from './loyalty-utils.mjs';
 import { normalizeSettings, getThemePreference } from './theme-utils.mjs';
 import { createRepositoryService } from './repository-service.mjs';
@@ -126,6 +126,47 @@ try {
   console.log("Firestore (yoshop) initialized; durable local data uses the tenant-partitioned repository");
 } catch (error) {
   console.error("Firestore init error:", error);
+}
+
+let firestoreRecoveryPromise = null;
+
+async function recoverFirestoreAfterInternalAssertion(error) {
+  if (!isFirestoreInternalAssertionError(error)) return false;
+  if (firestoreRecoveryPromise) {
+    await firestoreRecoveryPromise;
+    return true;
+  }
+
+  firestoreRecoveryPromise = (async () => {
+    const failedFirestore = dbFirestore;
+    dbFirestore = null;
+    try {
+      if (failedFirestore) await terminate(failedFirestore);
+    } catch (terminateError) {
+      console.warn('[SYNC] Could not terminate the failed Firestore client:', terminateError);
+    }
+
+    try {
+      dbFirestore = getFirestore(app, "yoshop");
+      console.warn('[SYNC] Recreated Firestore client after an internal write-stream assertion.');
+    } catch (reinitializeError) {
+      console.error('[SYNC] Could not reinitialize Firestore:', reinitializeError);
+    }
+
+    try {
+      const recoveryKey = 'yoshop_firestore_da08_recovery';
+      if (!sessionStorage.getItem(recoveryKey)) {
+        sessionStorage.setItem(recoveryKey, String(Date.now()));
+        setTimeout(() => window.location.reload(), 750);
+      }
+    } catch (storageError) {
+      console.warn('[SYNC] Could not schedule a safe Firestore reload:', storageError);
+    }
+  })();
+
+  await firestoreRecoveryPromise;
+  firestoreRecoveryPromise = null;
+  return true;
 }
 
 async function markNoticeReadOnServer(uid, sentAt) {
@@ -2134,27 +2175,33 @@ async function initDB(userId = 'guest') {
     userId: effectiveUserId,
     deviceId,
     cloudSyncHandler: async (action) => {
-      if (!currentUser || !dbFirestore) {
-        throw new Error('Cloud sync is waiting for an authenticated session and Firestore connection.');
-      }
-      await syncCloudAction(action);
-      if (action.entityType !== 'businessLogo') {
-        const syncReceipt = {
-          ...action,
-          syncStatus: 'synced',
-          lastSyncAt: new Date().toISOString()
-        };
-        try {
-          await setDoc(
-            doc(dbFirestore, ...getSyncQueueDocumentPath(currentUser.uid, action.id)),
-            sanitizeForFirestore(syncReceipt),
-            { merge: true }
-          );
-        } catch (receiptError) {
-          // The source write was confirmed first. A receipt write failure must not
-          // requeue or duplicate the business operation.
-          console.warn('[SYNC] Cloud write confirmed, but sync receipt could not be saved:', receiptError);
+      try {
+        if (!currentUser || !dbFirestore) {
+          throw new Error('Cloud sync is waiting for an authenticated session and Firestore connection.');
         }
+        await syncCloudAction(action);
+        if (action.entityType !== 'businessLogo') {
+          const syncReceipt = {
+            ...action,
+            syncStatus: 'synced',
+            lastSyncAt: new Date().toISOString()
+          };
+          try {
+            await setDoc(
+              doc(dbFirestore, ...getSyncQueueDocumentPath(currentUser.uid, action.id)),
+              sanitizeForFirestore(syncReceipt),
+              { merge: true }
+            );
+          } catch (receiptError) {
+            // The source write was confirmed first. A receipt write failure must not
+            // requeue or duplicate the business operation.
+            console.warn('[SYNC] Cloud write confirmed, but sync receipt could not be saved:', receiptError);
+            await recoverFirestoreAfterInternalAssertion(receiptError);
+          }
+        }
+      } catch (error) {
+        await recoverFirestoreAfterInternalAssertion(error);
+        throw error;
       }
     }
   });
@@ -3124,11 +3171,25 @@ async function syncCloudAction(action) {
           });
         };
         if (includesProtectedArray || includesSettings) {
-          await runTransaction(dbFirestore, async transaction => {
-            const cloudSnapshot = await transaction.get(shopDocRef);
-            const remoteData = cloudSnapshot.exists() ? cloudSnapshot.data() || {} : {};
-            transaction.set(shopDocRef, buildProfilePayload(remoteData), { merge: true });
-          });
+          // Use a fresh merge read instead of a preconditioned transaction.
+          // Concurrent clients can legitimately change shop_profile between
+          // snapshot and commit; retrying with an updateTime precondition
+          // turns that normal conflict into failed-precondition.
+          let mergeError = null;
+          for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+              const cloudSnapshot = await getDoc(shopDocRef);
+              const remoteData = cloudSnapshot.exists() ? cloudSnapshot.data() || {} : {};
+              await setDoc(shopDocRef, buildProfilePayload(remoteData), { merge: true });
+              mergeError = null;
+              break;
+            } catch (error) {
+              mergeError = error;
+              if (error?.code !== 'failed-precondition' && attempt === 0) break;
+              await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)));
+            }
+          }
+          if (mergeError) throw mergeError;
         } else {
           await setDoc(shopDocRef, buildProfilePayload(), { merge: true });
         }
@@ -6099,6 +6160,11 @@ function renderSyncStatus({ state, label, title, background, showBadge = true })
   const syncIcon = syncBtn ? syncBtn.querySelector('.header-sync-icon') : null;
   const isSyncActive = isSyncing || state === 'syncing' || /syncing/i.test(String(title || ''));
   const displayState = state === 'syncing' ? '🟡' : (state || '🔴');
+  const statusColor = displayState === '🟢'
+    ? 'green'
+    : displayState === '🟡'
+      ? 'amber'
+      : 'red';
 
   if (statusEl) {
     statusEl.textContent = '';
@@ -6115,7 +6181,7 @@ function renderSyncStatus({ state, label, title, background, showBadge = true })
   if (syncIcon) {
     syncIcon.innerHTML = isSyncActive
       ? '<img class="cloud-sync-icon" src="assets/icons/Cloud.svg.svg" alt="Syncing to cloud">'
-      : displayState;
+      : `<span class="sync-status-dot sync-status-dot--${statusColor}" role="img" aria-label="${statusColor === 'green' ? 'Synced' : statusColor === 'amber' ? 'Sync pending' : 'Sync offline'}"></span>`;
     syncIcon.classList.remove('sync-pulse', 'sync-icon-spinning');
   }
 
@@ -24814,11 +24880,11 @@ async function updateVersionDisplay() {
       const match = text.match(/APP_VERSION\s*=\s*['"]([^'"]+)['"]/);
       if (match) displayEl.textContent = match[1];
     } else {
-      displayEl.textContent = '1.0.8';
+      displayEl.textContent = '1.0.11';
     }
   } catch (e) {
     console.warn('[Version] Failed to fetch service worker version:', e.message);
-    displayEl.textContent = '1.0.8';
+    displayEl.textContent = '1.0.11';
   }
 
   renderSubscriptionFooterInfo();
@@ -26324,15 +26390,14 @@ if ('serviceWorker' in navigator) {
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     // updateViaCache: 'none' forces the browser to check the server for sw.js changes on every check
-    navigator.serviceWorker.register('./sw.js?v=1.0.8', { updateViaCache: 'none' })
+    navigator.serviceWorker.register('./sw.js?v=1.0.11', { updateViaCache: 'none' })
       .then(registration => {
         console.log('Service Worker registered with scope:', registration.scope);
         registration.update().catch(() => {});
 
         // Check if there's already a waiting worker (update ready but not activated)
         if (registration.waiting) {
-          if (isCheckoutActive()) showUpdateNotification();
-          else registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+          registration.waiting.postMessage({ type: 'SKIP_WAITING' });
         }
 
         // Listen for new updates
@@ -26340,10 +26405,7 @@ if ('serviceWorker' in navigator) {
           const newWorker = registration.installing;
           newWorker.addEventListener('statechange', () => {
             if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
-              if (isCheckoutActive()) showUpdateNotification();
-              else {
-                registration.waiting?.postMessage({ type: 'SKIP_WAITING' });
-              }
+              registration.waiting?.postMessage({ type: 'SKIP_WAITING' });
             }
           });
         });
@@ -26399,7 +26461,7 @@ if ('serviceWorker' in navigator) {
           const cacheNames = await caches.keys();
           await Promise.all(
             cacheNames
-              .filter(cacheName => cacheName !== 'yoshop-v145')
+              .filter(cacheName => cacheName !== 'yoshop-v149')
               .map(cacheName => caches.delete(cacheName))
           );
         }

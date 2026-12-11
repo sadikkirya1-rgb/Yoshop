@@ -65,10 +65,16 @@ export function getSyncErrorGuidance(errorCode = '', errorMessage = '') {
   const normalizedMessage = String(errorMessage || '').toLowerCase();
   const code = normalizedCode || normalizedMessage;
 
+  if (normalizedMessage.includes('internal assertion failed') ||
+      normalizedMessage.includes('id: da08') ||
+      normalizedMessage.includes('unexpected state')) {
+    return 'The cloud sync client encountered an internal state error. The app will restart its connection and retry safely.';
+  }
   if (code.includes('permission-denied')) return 'Access denied. Check that you are signed in to the correct shop account and have permission to sync.';
   if (code.includes('unauthenticated')) return 'Your session may have expired. Sign in again to continue syncing.';
   if (code.includes('resource-exhausted')) return 'The cloud service is rate-limiting requests. The app will retry; if this persists, contact support.';
-  if (code.includes('invalid-argument') || code.includes('failed-precondition')) return 'The cloud service rejected this change. Review the record and contact support if it keeps failing.';
+  if (code.includes('failed-precondition')) return 'A cloud record changed during sync. The app will refresh and retry this change safely.';
+  if (code.includes('invalid-argument')) return 'The cloud service rejected this change. Review the record and contact support if it keeps failing.';
   if (code.includes('not-found')) return 'The target cloud record no longer exists. Review the data and retry manually if the change is still needed.';
   if (code.includes('unavailable') || code.includes('deadline-exceeded') || code.includes('network') || code.includes('fetch')) {
     return 'The network or cloud service did not respond. The app will retry automatically when available.';
@@ -83,12 +89,18 @@ export function isRetryableSyncError(error) {
     'permission-denied',
     'unauthenticated',
     'invalid-argument',
-    'failed-precondition',
     'not-found'
   ]);
   if (permanentCodes.has(code)) return false;
   if ([...permanentCodes].some(permanentCode => message.includes(permanentCode))) return false;
   return true;
+}
+
+export function isFirestoreInternalAssertionError(error) {
+  const message = String(error?.message || error || '');
+  return /FIRESTORE .*INTERNAL ASSERTION FAILED/i.test(message) ||
+    /\bINTERNAL ASSERTION FAILED\b/i.test(message) ||
+    /\bID:\s*da08\b/i.test(message);
 }
 
 function normalizeCloudHashValue(value) {

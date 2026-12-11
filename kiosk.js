@@ -1,6 +1,6 @@
-import {initializeApp} from 'https://www.gstatic.com/firebasejs/12.13.0/firebase-app.js';
-import {getFunctions, httpsCallable} from 'https://www.gstatic.com/firebasejs/12.13.0/firebase-functions.js';
-import {getAuth} from 'https://www.gstatic.com/firebasejs/12.13.0/firebase-auth.js';
+import {initializeApp} from 'https://www.gstatic.com/firebasejs/13.5.0/firebase-app.js';
+import {getFunctions, httpsCallable} from 'https://www.gstatic.com/firebasejs/13.5.0/firebase-functions.js';
+import {getAuth} from 'https://www.gstatic.com/firebasejs/13.5.0/firebase-auth.js';
 
 const firebaseConfig = {
   apiKey: 'AIzaSyAYvXfCDMzylmevTAoePLW84KhxLHAX9SA',

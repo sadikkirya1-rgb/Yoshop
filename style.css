@@ -4136,6 +4136,23 @@ section#menuTab.active {
   font-size: 1.1rem;
   line-height: 1;
 }
+.sync-status-dot {
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.95);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+}
+.sync-status-dot--green {
+  background: #16a34a;
+}
+.sync-status-dot--amber {
+  background: #f59e0b;
+}
+.sync-status-dot--red {
+  background: #dc2626;
+}
 #header-sync-status .header-sync-icon.sync-icon-spinning,
 .cloud-sync-icon {
   width: 26px;
