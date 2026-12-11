@@ -4,6 +4,8 @@
   "description": "YoShop POS System",
   "start_url": "/",
   "scope": "/",
+  "id": "/",
+  "version": "1.0.8",
   "display": "standalone",
   "background_color": "#f82c33",
   "theme_color": "#f82c33",

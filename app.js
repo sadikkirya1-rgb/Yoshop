@@ -2695,7 +2695,26 @@ async function syncEnterpriseRecordAction(action) {
   if (!collectionName) return false;
 
   const payload = action.payload || {};
-  if (collectionName === 'products' && Array.isArray(payload.value)) return true;
+  if (collectionName === 'products' && Array.isArray(payload.value)) {
+    const records = normalizeProductCatalog(payload.value);
+    await mapWithConcurrency(records, 10, async record => {
+      const normalized = normalizeProductCatalog([record])[0] || record;
+      const recordId = String(normalized.recordId || normalized.id || '').trim();
+      if (!recordId) return;
+      await setDoc(doc(dbFirestore, 'users', currentUser.uid, 'products', recordId), sanitizeForFirestore({
+        ...normalized,
+        id: recordId,
+        recordId,
+        deleted: false,
+        deletedAt: null,
+        operation: null,
+        syncStatus: 'synced',
+        lastSyncedAt: new Date().toISOString(),
+        lastSyncAt: new Date().toISOString()
+      }), { merge: true });
+    });
+    return true;
+  }
   const recordId = payload.recordId || payload.id || action.recordId || action.id;
   if (!recordId) return true;
 
@@ -3187,7 +3206,7 @@ async function syncCloudAction(action) {
 }
 
 async function flushLocalSyncQueue(options = {}) {
-  if (!currentUser || !dbFirestore || !navigator.onLine || !localRepositoryReady || !repositoryService) return [];
+  if (!currentUser || !dbFirestore || !localRepositoryReady || !repositoryService) return [];
   if (isSyncing) return [];
 
   isSyncing = true;
@@ -3298,7 +3317,7 @@ async function flushLocalSyncQueue(options = {}) {
   const hasAutomaticSyncWork = pendingSyncQueue.some(action =>
     !(action?.syncStatus === 'failed' && action.manualRetryRequired === true)
   );
-  if (hasAutomaticSyncWork && navigator.onLine) {
+  if (hasAutomaticSyncWork) {
     const hasActionError = results.some(result => result?.error);
     scheduleBackgroundSync(flushError || hasActionError ? { retryDelayMs: 5_000 } : {});
   }
@@ -3307,7 +3326,7 @@ async function flushLocalSyncQueue(options = {}) {
 }
 
 async function scheduleBackgroundSync({ immediate = false, retryDelayMs = 0, force = false } = {}) {
-  if (!localRepositoryReady || !localRepository || !navigator.onLine || !currentUser) return;
+  if (!localRepositoryReady || !localRepository || !currentUser) return;
   if (backgroundSyncTimer) {
     if (!immediate) return;
     clearTimeout(backgroundSyncTimer);
@@ -5514,7 +5533,7 @@ async function saveDataNow(syncToCloud = true, options = {}) {
     }
     await persistImageCache();
     updateLocalSaveFailureNotification();
-    if (syncToCloud && navigator.onLine) {
+    if (syncToCloud) {
       scheduleBackgroundSync({ immediate: true });
     }
     await updateOnlineStatus().catch(error => {
@@ -5524,7 +5543,7 @@ async function saveDataNow(syncToCloud = true, options = {}) {
     console.error("[SYNC] ❌ Local save failed:", error);
     syncFailureCount++;
     updateLocalSaveFailureNotification(error);
-    if (syncToCloud && navigator.onLine) {
+    if (syncToCloud) {
       scheduleBackgroundSync({ immediate: true });
     }
     await updateOnlineStatus().catch(error => {
@@ -5727,9 +5746,7 @@ async function recordTransaction(transaction, { checkoutStockDeductions = null }
     await enqueueTransactionSync(transaction);
   }
 
-  if (navigator.onLine) {
-    scheduleBackgroundSync();
-  }
+  scheduleBackgroundSync({ immediate: true, force: true });
 
   renderCustomerList();
   renderTransactions();
@@ -5746,7 +5763,6 @@ async function recordTransaction(transaction, { checkoutStockDeductions = null }
  * Pushes transactions created while offline to the cloud sub-collection
  */
 async function syncOfflineTransactions() {
-  if (!navigator.onLine) return;
   if (!currentUser || !dbFirestore || !localRepositoryReady) return;
   await flushLocalSyncQueue();
   renderTransactions();
@@ -6120,12 +6136,6 @@ async function syncNow() {
   showActionToast('Syncing your saved changes...', 'info', 6000);
 
   try {
-    if (!navigator.onLine) {
-      await updateOnlineStatus();
-      showActionToast('You are offline. Changes are saved on this device and will sync when internet returns.', 'warning');
-      return;
-    }
-
     await saveData();
     const syncResults = await flushLocalSyncQueue({ force: true, retryFailed: true });
     const syncSummary = summarizeSyncResults(syncResults);
@@ -24792,14 +24802,14 @@ async function updateVersionDisplay() {
     const response = await fetch('./sw.js', { cache: 'no-store' });
     if (response.ok) {
       const text = await response.text();
-      const match = text.match(/CACHE_NAME\s*=\s*['"]yoshop-(v\d+)['"]/);
-      if (match) displayEl.textContent = match[1].toUpperCase();
+      const match = text.match(/APP_VERSION\s*=\s*['"]([^'"]+)['"]/);
+      if (match) displayEl.textContent = match[1];
     } else {
-      displayEl.textContent = '1.0.7'; // Fallback on non-200 response
+      displayEl.textContent = '1.0.8';
     }
   } catch (e) {
     console.warn('[Version] Failed to fetch service worker version:', e.message);
-    displayEl.textContent = '1.0.7'; // Fallback
+    displayEl.textContent = '1.0.8';
   }
 
   renderSubscriptionFooterInfo();
@@ -26305,13 +26315,15 @@ if ('serviceWorker' in navigator) {
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     // updateViaCache: 'none' forces the browser to check the server for sw.js changes on every check
-    navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' })
+    navigator.serviceWorker.register('./sw.js?v=1.0.8', { updateViaCache: 'none' })
       .then(registration => {
         console.log('Service Worker registered with scope:', registration.scope);
+        registration.update().catch(() => {});
 
         // Check if there's already a waiting worker (update ready but not activated)
         if (registration.waiting) {
-          showUpdateNotification();
+          if (isCheckoutActive()) showUpdateNotification();
+          else registration.waiting.postMessage({ type: 'SKIP_WAITING' });
         }
 
         // Listen for new updates
@@ -26319,13 +26331,15 @@ if ('serviceWorker' in navigator) {
           const newWorker = registration.installing;
           newWorker.addEventListener('statechange', () => {
             if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
-              registration.waiting?.postMessage({ type: 'SKIP_WAITING' });
-              showUpdateNotification();
+              if (isCheckoutActive()) showUpdateNotification();
+              else {
+                registration.waiting?.postMessage({ type: 'SKIP_WAITING' });
+              }
             }
           });
         });
 
-        // Check for updates every 30 seconds for "instant" feel
+        // Check for updates every 5 minutes
         const updateInterval = setInterval(() => {
           registration.update().catch(err => {
             // Handle update errors gracefully (may occur when browser is offline or closing)
@@ -26333,7 +26347,7 @@ if ('serviceWorker' in navigator) {
               console.warn('Service Worker update check failed:', err);
             }
           });
-        }, 30 * 60 * 1000);
+        }, 5 * 60 * 1000);
 
         // Immediately check for updates when the window is focused or tab becomes visible
         document.addEventListener('visibilitychange', () => {
@@ -26374,6 +26388,11 @@ if ('serviceWorker' in navigator) {
         // 2. Clear browser CacheStorage (App Shell assets)
         if ('caches' in window) {
           const cacheNames = await caches.keys();
+          await Promise.all(
+            cacheNames
+              .filter(cacheName => cacheName !== 'yoshop-v145')
+              .map(cacheName => caches.delete(cacheName))
+          );
         }
         setTimeout(() => { window.location.reload(); }, 1000);
       })();
@@ -27461,9 +27480,9 @@ function triggerConfettiAnimation(container) {
 function showSaleSuccessCelebration(transaction, changeDue = 0) {
   lastProcessedTransaction = transaction;
 
-  const syncState = !navigator.onLine || hasRecentSyncFailure
-    ? 'Sale complete. Weak network: saved on this device and will sync when the connection returns.'
-    : 'Sale complete. Saved on this device and syncing to your other devices.';
+  const syncState = hasRecentSyncFailure
+    ? 'Sale complete. Saved on this device. Cloud sync is retrying instantly.'
+    : 'Sale complete. Saved locally and syncing to the cloud instantly.';
   const syncNoticeEl = document.getElementById('successSyncNotice');
   if (syncNoticeEl) {
     syncNoticeEl.textContent = syncState;

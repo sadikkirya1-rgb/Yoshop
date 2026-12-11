@@ -1,4 +1,5 @@
-const CACHE_NAME = 'yoshop-v143';
+const CACHE_NAME = 'yoshop-v145';
+const APP_VERSION = '1.0.8';
 const isGitHubPreview = self.location.hostname.endsWith('.github.dev');
 
 const APP_SHELL_URLS = [
@@ -12,23 +13,23 @@ const APP_SHELL_URLS = [
   '/order-display.css',
   '/order-display.js',
   '/kiosk.css',
-  '/kiosk.css?v=20261108-kiosk-quantity-controls-v1',
+  '/kiosk.css?v=20261211-sync-v145',
   '/kiosk.js',
-  '/kiosk.js?v=20261108-kiosk-quantity-controls-v1',
+  '/kiosk.js?v=20261211-sync-v145',
   '/service-queue-display.html',
-  '/service-queue-display.css?v=20261109-service-queue-v3',
-  '/service-queue-display-theme.css?v=20261109-service-queue-theme-v1',
-  '/service-queue-display.js?v=20261109-service-queue-v2',
+  '/service-queue-display.css?v=20261211-sync-v145',
+  '/service-queue-display-theme.css?v=20261211-sync-v145',
+  '/service-queue-display.js?v=20261211-sync-v145',
   '/manifest.json',
   '/assetlinks.json',
 
   '/style.css',
-  '/style.css?v=20261204-startup-feedback-v1',
+  '/style.css?v=20261211-sync-v145',
   '/app.js',
-  '/app.js?v=20261204-startup-feedback-v1',
-  '/kiosk.css?v=20261109-service-ticket-v3',
-  '/service-ticket-page.css?v=20261109-service-ticket-layout-v5',
-  '/kiosk.js?v=20261109-service-ticket-v4',
+  '/app.js?v=20261211-sync-v145',
+  '/kiosk.css?v=20261211-sync-v145',
+  '/service-ticket-page.css?v=20261211-sync-v145',
+  '/kiosk.js?v=20261211-sync-v145',
   '/invoice-utils.mjs',
   '/business-mode-utils.mjs',
   '/clinic-utils.mjs',

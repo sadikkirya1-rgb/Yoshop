@@ -27,17 +27,17 @@ export function getAdaptiveSyncConcurrency({ effectiveType, downlink, saveData =
 
   const type = String(effectiveType || '').toLowerCase();
   if (type === 'slow-2g') return 1;
-  if (type === '2g') return 2;
-  if (type === '3g') return 4;
+  if (type === '2g') return 3;
+  if (type === '3g') return 6;
 
   const parsedDownlink = Number(downlink);
   if (Number.isFinite(parsedDownlink) && parsedDownlink > 0) {
     if (parsedDownlink < 0.5) return 1;
     if (parsedDownlink < 1.5) return 2;
-    if (parsedDownlink < 5) return 4;
-    return 8;
+    if (parsedDownlink < 5) return 6;
+    return 12;
   }
 
-  if (type === '4g') return 8;
-  return 4;
+  if (type === '4g') return 12;
+  return 12;
 }
